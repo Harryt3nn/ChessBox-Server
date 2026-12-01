@@ -2,27 +2,32 @@
 
 import { TRPCError } from '@trpc/server';
 import { connectLichessInputSchema, connectChesscomInputSchema } from '@chessbox/shared';
-import { router, protectedProcedure } from '../trpc';
+import { router, protectedProcedure, enforceLimit } from '../trpc';
+import { limits } from '../security/rateLimit';
 
-const LOOKUP_TIMEOUT_MS = 5000;
+const UPSTREAM_TIMEOUT_MS = 8_000;
 
-async function lookupAccount(url: string, platform: string): Promise<void> {
+const PLATFORMS = {
+  lichess: { label: 'Lichess', profileUrl: (u: string) => `https://lichess.org/api/user/${u}` },
+  chesscom: { label: 'Chess.com', profileUrl: (u: string) => `https://api.chess.com/pub/player/${u}` },
+} as const;
+
+// checks the account exists on the platform before saving it
+async function assertAccountExists(platform: keyof typeof PLATFORMS, username: string) {
+  const { label, profileUrl } = PLATFORMS[platform];
   let response: Response;
 
   try {
-    response = await fetch(url, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
-  } catch (err) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: `Failed to reach ${platform}`,
+    // the schema already restricts usernames to [A-Za-z0-9_-]; encoding is a second line of defence
+    response = await fetch(profileUrl(encodeURIComponent(username)), {
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
+  } catch {
+    throw new TRPCError({ code: 'BAD_GATEWAY', message: `Failed to reach ${label}` });
   }
 
   if (!response.ok) {
-    throw new TRPCError({
-      code: 'NOT_FOUND',
-      message: `${platform} account not found`,
-    });
+    throw new TRPCError({ code: 'NOT_FOUND', message: `${label} account not found` });
   }
 }
 
@@ -30,10 +35,8 @@ export const connectionsRouter = router({
   connectLichess: protectedProcedure
     .input(connectLichessInputSchema)
     .mutation(async ({ input, ctx }) => {
-      await lookupAccount(
-        `https://lichess.org/api/user/${encodeURIComponent(input.username)}`,
-        'Lichess',
-      );
+      enforceLimit(limits.connectByUser, ctx.userId);
+      await assertAccountExists('lichess', input.username);
 
       try {
         await ctx.prisma.user.update({
@@ -54,10 +57,8 @@ export const connectionsRouter = router({
   connectChesscom: protectedProcedure
     .input(connectChesscomInputSchema)
     .mutation(async ({ input, ctx }) => {
-      await lookupAccount(
-        `https://api.chess.com/pub/player/${encodeURIComponent(input.username)}`,
-        'Chess.com',
-      );
+      enforceLimit(limits.connectByUser, ctx.userId);
+      await assertAccountExists('chesscom', input.username);
 
       try {
         await ctx.prisma.user.update({

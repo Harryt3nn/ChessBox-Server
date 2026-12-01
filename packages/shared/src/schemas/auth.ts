@@ -21,16 +21,16 @@ export const usernameSchema = z
     { message: 'This username is not allowed' }
   );
 
-export const passwordSchema = z
+
+
+  export const passwordSchema = z
   .string()
   .min(8, 'Password must be at least 8 characters')
   .max(64, 'Password must be at most 64 characters');
 
-// Login only checks shape, not the sign-up rules above: if those rules are
-// tightened later, existing users must still be able to log in.
-export const loginInputSchema = z.object({
-  username: z.string().min(1, 'Username is required').max(64),
-  password: z.string().min(1, 'Password is required').max(128),
+  export const loginInputSchema = z.object({
+  username: usernameSchema,
+  password: passwordSchema,
 });
 export type LoginInput = z.infer<typeof loginInputSchema>;
 
@@ -44,9 +44,7 @@ export const loginOutputSchema = z.object({
 });
 export type LoginOutput = z.infer<typeof loginOutputSchema>;
 
-// Trimmed and lowercased before validation so "A@x.com" and "a@x.com"
-// can't become two accounts.
-export const emailSchema = z.string().trim().toLowerCase().pipe(z.email());
+export const emailSchema = z.string().email();
 
 export const registerInputSchema = z.object({
   email: emailSchema,
@@ -66,3 +64,29 @@ export const registerOutputSchema = z.object({
   token: z.string(),
 });
 export type RegisterOutput = z.infer<typeof registerOutputSchema>;
+
+// the current password is only checked against the stored hash, so it isn't held to today's
+// password rules (an old password may predate them); the length cap still stops huge inputs
+const currentPasswordSchema = z
+  .string()
+  .min(1, 'Enter your current password')
+  .max(64, 'Password must be at most 64 characters');
+
+export const changePasswordInputSchema = z.object({
+  currentPassword: currentPasswordSchema,
+  newPassword: passwordSchema,
+});
+export type ChangePasswordInput = z.infer<typeof changePasswordInputSchema>;
+
+// D43: the password change revokes every token, so the caller must swap in this one
+export const changePasswordOutputSchema = z.object({
+  ok: z.literal(true),
+  token: z.string(),
+});
+export type ChangePasswordOutput = z.infer<typeof changePasswordOutputSchema>;
+
+export const changeUsernameInputSchema = z.object({
+  password: currentPasswordSchema,
+  newUsername: usernameSchema,
+});
+export type ChangeUsernameInput = z.infer<typeof changeUsernameInputSchema>;

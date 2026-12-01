@@ -1,16 +1,11 @@
 /*apps/api/src/routers/auth.ts*/
 
 import { TRPCError } from '@trpc/server';
-import jwt from 'jsonwebtoken';
 import { loginInputSchema, registerInputSchema } from '@chessbox/shared';
 import { hashPassword, verifyPassword } from '../auth/password';
-import { router, authRateLimitedProcedure, protectedProcedure } from '../trpc';
-import { env } from '../env';
-import { Prisma } from '../generated/prisma/client';
-
-function signToken(userId: string) {
-  return jwt.sign({ sub: userId }, env.jwtSecret, { algorithm: 'HS256', expiresIn: '3d' });
-}
+import { signToken } from '../auth/token';
+import { router, publicProcedure, protectedProcedure, enforceLimit } from '../trpc';
+import { limits, loginKey } from '../security/rateLimit';
 
 // Constant-format hash used to verify against when no user is found, so
 // login takes the same ~300ms whether or not the username exists. Any
@@ -18,52 +13,35 @@ function signToken(userId: string) {
 const DUMMY_HASH =
   '$argon2id$v=19$m=65536,t=3,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
-function conflictError(target: 'email' | 'username') {
-  return new TRPCError({
-    code: 'CONFLICT',
-    message: target === 'email' ? 'Email already in use' : 'Username already taken',
-  });
-}
-
 export const authRouter = router({
-  register: authRateLimitedProcedure.input(registerInputSchema).mutation(async ({ input, ctx }) => {
+  register: publicProcedure.input(registerInputSchema).mutation(async ({ input, ctx }) => {
+      enforceLimit(limits.register, ctx.ip);
       const existing = await ctx.prisma.user.findFirst({
-        where: {
-          OR: [
-            { email: { equals: input.email, mode: 'insensitive' } },
-            { username: input.username },
-          ],
-        },
+        where: { OR: [{ email: input.email }, { username: input.username }] },
       });
 
       if (existing) {
-        throw conflictError(existing.username === input.username ? 'username' : 'email');
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: existing.email === input.email ? 'Email already in use' : 'Username already taken',
+        });
       }
 
       const passwordHash = await hashPassword(input.password);
 
-      let user;
-      try {
-        user = await ctx.prisma.user.create({
-          data: { email: input.email, username: input.username, passwordHash },
-        });
-      } catch (err) {
-        // Two simultaneous registrations can both pass the check above; the
-        // unique constraint catches the loser.
-        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-          const fields = JSON.stringify(err.meta ?? {});
-          throw conflictError(fields.includes('email') ? 'email' : 'username');
-        }
-        throw err;
-      }
+      const user = await ctx.prisma.user.create({
+        data: { email: input.email, username: input.username, passwordHash },
+      });
 
       return {
-        token: signToken(user.id),
+        token: signToken(user.id, user.tokenVersion),
         user: { id: user.id, username: user.username, email: user.email },
       };
     }),
 
-  login: authRateLimitedProcedure.input(loginInputSchema).mutation(async ({ input, ctx }) => {
+  login: publicProcedure.input(loginInputSchema).mutation(async ({ input, ctx }) => {
+    const limitKey = loginKey(ctx.ip, input.username);
+    enforceLimit(limits.login, limitKey);
     let user;
     try{
        user = await ctx.prisma.user.findUnique(
@@ -80,9 +58,10 @@ export const authRouter = router({
       if (!user || !valid) {
         throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Invalid credentials' });
       }
+      limits.login.reset(limitKey);
 
       return {
-        token: signToken(user.id),
+        token: signToken(user.id, user.tokenVersion),
         user: { id: user.id, username: user.username },
       };
     }),
