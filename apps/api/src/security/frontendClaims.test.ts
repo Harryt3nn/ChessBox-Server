@@ -112,6 +112,15 @@ describe('§4: login and register rate limits', () => {
     }
   });
 
+  it('login allows 30 password checks per IP across all usernames, even if some succeed', async () => {
+    const { asGuest } = setup();
+    for (let i = 0; i < 29; i++) {
+      await expect(asGuest.auth.login({ username: `nobody${i}`, password: 'wrong-pass' })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    }
+    await asGuest.auth.login({ username: 'harry', password: 'correct-horse' });
+    await expect(asGuest.auth.login({ username: 'harry', password: 'correct-horse' })).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+  });
+
   it('register allows 5 per IP per hour, then TOO_MANY_REQUESTS', async () => {
     const { asGuest } = setup();
     for (let i = 0; i < 5; i++) await asGuest.auth.register({ email: `n${i}@example.com`, username: `newuser${i}`, password: 'password1' });

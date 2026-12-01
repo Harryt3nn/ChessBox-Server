@@ -38,7 +38,7 @@ For production, copy the root `.env.example` to `.env` in the repo root (compose
 | `TRUST_PROXY` | no | `true` makes the API trust one proxy hop's `X-Forwarded-For` for the client IP. Compose sets it, since Caddy sits in front. Leave it unset otherwise, or clients could fake their IP to dodge rate limits |
 | `DATABASE_URL` | dev only | Only for `npm run dev` outside Docker; Compose builds its own |
 
-The API refuses to start if `JWT_SECRET` or `DATABASE_URL` is missing.
+The API refuses to start if `JWT_SECRET` or `DATABASE_URL` is missing, or if `JWT_SECRET` is shorter than 32 characters in production.
 
 ## Running
 
@@ -89,6 +89,7 @@ All procedures are under `/trpc`. Inputs are validated with the zod schemas in `
   |---|---|
   | Any request | 300 / min per IP |
   | Login (and password re-checks) | 10 / 15 min per IP + username, cleared on success |
+  | Login (and password re-checks), any username | 30 / 15 min per IP, never cleared. Each check is an Argon2id hash that blocks the server for ~0.25 s, so this stops one IP from rotating usernames to keep it busy |
   | Register | 5 / hour per IP |
   | Link chess account | 10 / 15 min per user |
   | Batched calls | 10 per request |
@@ -96,7 +97,7 @@ All procedures are under `/trpc`. Inputs are validated with the zod schemas in `
 - **Errors:** in production, internal errors return a generic message and no stack trace; validation errors return the first readable message.
 - **Requests:** 64 KB body limit, CORS allow-list, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`.
 - **Upstream calls:** chess usernames limited to `[A-Za-z0-9_-]`, URL-encoded, 8 s timeout.
-- **Network:** Caddy terminates HTTPS and is the only published service.
+- **Network:** Caddy terminates HTTPS (with HSTS) and is the only published service.
 
 ## Tests
 

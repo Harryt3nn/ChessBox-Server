@@ -36,7 +36,7 @@ Login and register have **separate** limits:
 
 | Action | Limit |
 |---|---|
-| `auth.login` | 10 attempts per IP **+ username** per 15 minutes; a successful login resets the count. Password re-checks in `user.changePassword` / `user.changeUsername` count toward the same limit |
+| `auth.login` | 10 attempts per IP **+ username** per 15 minutes; a successful login resets the count. **Also** 30 attempts per IP across all usernames per 15 minutes, which success does *not* reset. Password re-checks in `user.changePassword` / `user.changeUsername` count toward both limits |
 | `auth.register` | 5 per IP per hour |
 
 Over the limit, they fail with:

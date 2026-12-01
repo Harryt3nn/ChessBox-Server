@@ -53,6 +53,7 @@ export const authRouter = router({
 
   login: publicProcedure.input(loginInputSchema).mutation(async ({ input, ctx }) => {
     const limitKey = loginKey(ctx.ip, input.username);
+    enforceLimit(limits.loginByIp, ctx.ip);
     enforceLimit(limits.login, limitKey);
     let user;
     try{

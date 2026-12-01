@@ -12,6 +12,10 @@ function required(name: string): string {
 }
 
 const jwtSecret = required('JWT_SECRET');
+// a short secret can be brute-forced offline from any token, which lets anyone forge logins
+if (process.env.NODE_ENV === 'production' && jwtSecret.length < 32) {
+  throw new Error('JWT_SECRET must be at least 32 characters in production');
+}
 
 export const env = {
   isProduction: process.env.NODE_ENV === 'production',

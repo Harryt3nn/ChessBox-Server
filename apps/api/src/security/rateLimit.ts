@@ -55,6 +55,10 @@ export const limits = {
 
   // D26 (TUNE): password tries per IP + username, cleared on success so typos never lock you out
   login: new RateLimiter(10, 15 * MINUTE),
+  // every password check from one IP, whatever the username, and never cleared on success. Each check
+  // is an Argon2id hash that blocks the event loop for ~0.25 s (more on a Pi), so without this one IP
+  // rotating usernames could keep the server busy hashing and unresponsive for everyone
+  loginByIp: new RateLimiter(30, 15 * MINUTE),
   register: new RateLimiter(5, 60 * MINUTE), // per IP
 };
 

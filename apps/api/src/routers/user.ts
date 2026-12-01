@@ -15,6 +15,7 @@ async function confirmPassword(ctx: Context & { userId: string }, password: stri
   if (!user) throw new TRPCError({ code: 'NOT_FOUND' });
 
   const limitKey = loginKey(ctx.ip, user.username);
+  enforceLimit(limits.loginByIp, ctx.ip);
   enforceLimit(limits.login, limitKey);
   if (!(await verifyPassword(password, user.passwordHash))) {
     throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Current password is incorrect' });

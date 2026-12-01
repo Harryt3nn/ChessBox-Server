@@ -1,4 +1,9 @@
 {$DOMAIN} {
 	encode gzip
+	header {
+		# HTTPS only from now on, for a year
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
 	reverse_proxy api:3001
 }
