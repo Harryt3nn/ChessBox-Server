@@ -21,16 +21,16 @@ export const usernameSchema = z
     { message: 'This username is not allowed' }
   );
 
-
-
-  export const passwordSchema = z
+export const passwordSchema = z
   .string()
   .min(8, 'Password must be at least 8 characters')
   .max(64, 'Password must be at most 64 characters');
 
-  export const loginInputSchema = z.object({
-  username: usernameSchema,
-  password: passwordSchema,
+// Login only checks shape, not the sign-up rules above: if those rules are
+// tightened later, existing users must still be able to log in.
+export const loginInputSchema = z.object({
+  username: z.string().min(1, 'Username is required').max(64),
+  password: z.string().min(1, 'Password is required').max(128),
 });
 export type LoginInput = z.infer<typeof loginInputSchema>;
 
@@ -44,7 +44,9 @@ export const loginOutputSchema = z.object({
 });
 export type LoginOutput = z.infer<typeof loginOutputSchema>;
 
-export const emailSchema = z.string().email();
+// Trimmed and lowercased before validation so "A@x.com" and "a@x.com"
+// can't become two accounts.
+export const emailSchema = z.string().trim().toLowerCase().pipe(z.email());
 
 export const registerInputSchema = z.object({
   email: emailSchema,

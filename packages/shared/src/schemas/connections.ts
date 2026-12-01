@@ -6,7 +6,8 @@ import { z } from 'zod';
 export const connectPlatformUsernameSchema = z
   .string()
   .min(1, 'Username is required')
-  .max(50, 'Username must be at most 50 characters');
+  .max(50, 'Username must be at most 50 characters')
+  .regex(/^[A-Za-z0-9_-]+$/, 'Username can only contain letters, numbers, _ and -');
 
 export const connectLichessInputSchema = z.object({
   username: connectPlatformUsernameSchema,

@@ -4,27 +4,36 @@ import { TRPCError } from '@trpc/server';
 import { connectLichessInputSchema, connectChesscomInputSchema } from '@chessbox/shared';
 import { router, protectedProcedure } from '../trpc';
 
+const LOOKUP_TIMEOUT_MS = 5000;
+
+async function lookupAccount(url: string, platform: string): Promise<void> {
+  let response: Response;
+
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
+  } catch (err) {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: `Failed to reach ${platform}`,
+    });
+  }
+
+  if (!response.ok) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: `${platform} account not found`,
+    });
+  }
+}
+
 export const connectionsRouter = router({
   connectLichess: protectedProcedure
     .input(connectLichessInputSchema)
     .mutation(async ({ input, ctx }) => {
-      let response: Response;
-
-      try {
-        response = await fetch(`https://lichess.org/api/user/${input.username}`);
-      } catch (err) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to reach Lichess',
-        });
-      }
-
-      if (!response.ok) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Lichess account not found',
-        });
-      }
+      await lookupAccount(
+        `https://lichess.org/api/user/${encodeURIComponent(input.username)}`,
+        'Lichess',
+      );
 
       try {
         await ctx.prisma.user.update({
@@ -45,23 +54,10 @@ export const connectionsRouter = router({
   connectChesscom: protectedProcedure
     .input(connectChesscomInputSchema)
     .mutation(async ({ input, ctx }) => {
-      let response: Response;
-
-      try {
-        response = await fetch(`https://api.chess.com/pub/player/${input.username}`);
-      } catch (err) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to reach Chess.com',
-        });
-      }
-
-      if (!response.ok) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Chess.com account not found',
-        });
-      }
+      await lookupAccount(
+        `https://api.chess.com/pub/player/${encodeURIComponent(input.username)}`,
+        'Chess.com',
+      );
 
       try {
         await ctx.prisma.user.update({

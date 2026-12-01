@@ -6,11 +6,15 @@
   "main": "src/index.ts",
   "scripts": {
     "dev": "tsx watch --env-file=.env src/index.ts",
-    "start": "tsx src/index.ts"
+    "start": "node --import tsx src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev"
   },
   "dependencies": {
     "@chessbox/shared": "*",
     "@fastify/cors": "^11.3.0",
+    "@fastify/rate-limit": "^10.3.0",
     "@prisma/adapter-pg": "^7.8.0",
     "@prisma/client": "^7.8.0",
     "@trpc/server": "^11.18.0",
