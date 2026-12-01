@@ -44,7 +44,8 @@ export const loginOutputSchema = z.object({
 });
 export type LoginOutput = z.infer<typeof loginOutputSchema>;
 
-export const emailSchema = z.string().email();
+// trimmed and lowercased before validation, so "A@x.com" and "a@x.com" cannot become two accounts
+export const emailSchema = z.string().trim().toLowerCase().pipe(z.email());
 
 export const registerInputSchema = z.object({
   email: emailSchema,

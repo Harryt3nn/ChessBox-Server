@@ -5,7 +5,7 @@ import cors from '@fastify/cors';
 import { fastifyTRPCPlugin } from '@trpc/server/adapters/fastify';
 import { env } from './env';
 import { appRouter } from './routers/appRouter';
-import { createContext } from './trpc';
+import { createContext, prisma } from './trpc';
 import { limits } from './security/rateLimit';
 
 // the whole HTTP app without listen(), so tests can drive it with inject()
@@ -42,6 +42,20 @@ export async function buildApp({ logger }: { logger: boolean }) {
   });
 
   fastify.get('/', async () => ({ ok: true }));
+
+  // for the client's connectivity check and the container healthcheck: 200 only when the
+  // database answers, 503 otherwise (capped at 2 s so a stuck database can't hang the probe)
+  fastify.get('/health', async (_req, reply) => {
+    try {
+      await Promise.race([
+        prisma.$queryRaw`SELECT 1`,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 2_000).unref()),
+      ]);
+      return { status: 'ok' };
+    } catch {
+      return reply.code(503).send({ status: 'unavailable' });
+    }
+  });
 
   fastify.register(fastifyTRPCPlugin, {
     prefix: '/trpc',

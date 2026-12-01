@@ -2,6 +2,7 @@
 
 import { TRPCError } from '@trpc/server';
 import { loginInputSchema, registerInputSchema } from '@chessbox/shared';
+import { Prisma } from '../generated/prisma/client';
 import { hashPassword, verifyPassword } from '../auth/password';
 import { signToken } from '../auth/token';
 import { router, publicProcedure, protectedProcedure, enforceLimit } from '../trpc';
@@ -16,22 +17,33 @@ const DUMMY_HASH =
 export const authRouter = router({
   register: publicProcedure.input(registerInputSchema).mutation(async ({ input, ctx }) => {
       enforceLimit(limits.register, ctx.ip);
-      const existing = await ctx.prisma.user.findFirst({
+      const findClash = () => ctx.prisma.user.findFirst({
         where: { OR: [{ email: input.email }, { username: input.username }] },
       });
+      const conflict = (clash: { email: string }) => new TRPCError({
+        code: 'CONFLICT',
+        message: clash.email === input.email ? 'Email already in use' : 'Username already taken',
+      });
 
-      if (existing) {
-        throw new TRPCError({
-          code: 'CONFLICT',
-          message: existing.email === input.email ? 'Email already in use' : 'Username already taken',
-        });
-      }
+      const existing = await findClash();
+      if (existing) throw conflict(existing);
 
       const passwordHash = await hashPassword(input.password);
 
-      const user = await ctx.prisma.user.create({
-        data: { email: input.email, username: input.username, passwordHash },
-      });
+      let user;
+      try {
+        user = await ctx.prisma.user.create({
+          data: { email: input.email, username: input.username, passwordHash },
+        });
+      } catch (err) {
+        // two sign-ups for the same name/email can both pass the check above while hashing;
+        // the unique index stops the second one, and it gets the same CONFLICT as a normal duplicate
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+          const clash = await findClash();
+          throw clash ? conflict(clash) : new TRPCError({ code: 'CONFLICT', message: 'Email or username already taken' });
+        }
+        throw err;
+      }
 
       return {
         token: signToken(user.id, user.tokenVersion),

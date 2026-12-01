@@ -9,43 +9,48 @@ chessbox-server/
 ├── apps/api/                 Fastify + tRPC API
 │   ├── prisma/               schema.prisma and migrations
 │   ├── src/
-│   │   ├── index.ts          Fastify setup: CORS, body limit, global rate limit, headers
+│   │   ├── index.ts          Starts the server
+│   │   ├── app.ts            Fastify setup (buildApp): CORS, body limit, global rate limit, headers, /health
 │   │   ├── env.ts            Reads and checks environment variables at startup
 │   │   ├── trpc.ts           Context (session lookup), procedures, error formatting
 │   │   ├── routers/          auth, connections, user
-│   │   ├── auth/             password hashing
-│   │   ├── security/         In-memory rate limiter and the per-action limits
+│   │   ├── auth/             password hashing, token signing and checking
+│   │   ├── security/         In-memory rate limiter, per-action limits, and the pen tests
 │   │   └── generated/prisma  Generated Prisma client (npx prisma generate)
-│   ├── dockerfile
-│   └── .env.example
+│   ├── Dockerfile
+│   └── .env.example          local development config
 ├── packages/shared/          zod input schemas + AppRouter type, used by API and desktop app
-└── docker-compose.yml        api + postgres
+├── docker-compose.yml        postgres + migrate + api + caddy
+├── Caddyfile                 HTTPS reverse proxy for the API
+└── .env.example              production config for docker compose
 ```
 
 ## Configuration
 
-Copy `apps/api/.env.example` to `apps/api/.env` and fill it in. `.env` is gitignored — never commit it.
+For production, copy the root `.env.example` to `.env` in the repo root (compose reads it automatically). For local development, copy `apps/api/.env.example` to `apps/api/.env`. Both `.env` files are gitignored, so never commit them.
 
 | Variable | Required | Description |
 |---|---|---|
-| `POSTGRES_PASSWORD` | yes | Password for the Postgres container |
+| `POSTGRES_PASSWORD` | compose | Password for the Postgres container |
 | `JWT_SECRET` | yes | Signs session tokens. Use a long random value, e.g. `openssl rand -base64 48`. Changing it signs everyone out |
-| `CORS_ORIGINS` | no | Comma-separated allowed origins. Default `http://localhost:3000,null` (Electron dev server and the packaged `file://` app) |
+| `CORS_ORIGINS` | no | Comma-separated allowed browser origins. Default `http://localhost:3000,null` (Electron dev server and the packaged `file://` app); compose defaults it to `null` |
+| `DOMAIN` | compose | Public hostname Caddy serves the API on and gets a Let's Encrypt certificate for |
+| `TRUST_PROXY` | no | `true` makes the API trust one proxy hop's `X-Forwarded-For` for the client IP. Compose sets it, since Caddy sits in front. Leave it unset otherwise, or clients could fake their IP to dodge rate limits |
 | `DATABASE_URL` | dev only | Only for `npm run dev` outside Docker; Compose builds its own |
 
 The API refuses to start if `JWT_SECRET` or `DATABASE_URL` is missing.
 
 ## Running
 
-Compose Image: docker compose --env-file ./apps/api/.env build api
+From the repo root, with `.env` filled in:
 
-Run Container: docker compose --env-file ./apps/api/.env up
+```bash
+docker compose up --build -d
+```
 
-Or both at once: `docker compose --env-file ./apps/api/.env up --build`
+Start-up order: Postgres becomes healthy, then the one-off `migrate` service runs `prisma migrate deploy` and exits. The API starts after that, then Caddy once the API's `/health` check passes. Ports 80 and 443 must reach the host and `DOMAIN` must resolve to it. The API container runs as the unprivileged `node` user with `NODE_ENV=production`.
 
-On start the API container runs `prisma migrate deploy`, so any new migrations are applied automatically. The container runs as the unprivileged `node` user with `NODE_ENV=production`.
-
-Postgres is **not** published to the host or network — only the API container can reach it. For maintenance from the Pi itself, temporarily add `ports: ["127.0.0.1:5432:5432"]` to the `postgres` service.
+Neither Postgres nor the API's port 3001 is published: only Caddy (80/443) is reachable from outside. For maintenance from the Pi itself, temporarily add `ports: ["127.0.0.1:5432:5432"]` to the `postgres` service.
 
 ### Local development
 
@@ -64,26 +69,39 @@ All procedures are under `/trpc`. Inputs are validated with the zod schemas in `
 |---|---|---|
 | `auth.register` | public | Create account, return a session token |
 | `auth.login` | public | Sign in with `username` and `password` |
-| `auth.me` | signed in | Current user - never includes the password hash |
+| `auth.me` | signed in | Current user. Never includes the password hash |
 | `connections.connectLichess` | signed in | Check the Lichess account exists, then save it |
 | `connections.connectChesscom` | signed in | Check the Chess.com account exists, then save it |
 | `user.me` | signed in | Same safe fields as `auth.me` |
+| `user.changePassword` | signed in | Re-asks the current password; signs out every other device and returns a fresh token |
+| `user.changeUsername` | signed in | Re-asks the current password |
 
-`GET /` returns `{ "ok": true }` as a health check.
+`GET /health` returns `200 {"status":"ok"}` when the database answers and `503 {"status":"unavailable"}` when it doesn't (2 s cap). The compose healthcheck uses it. `GET /` returns `{ "ok": true }` without touching the database.
 
 ## Security
 
 - **Passwords:** Argon2id (64 MB memory, 3 iterations), 8–64 characters. Login takes the same time whether or not the account exists.
-- **Sessions:** JWTs with a 3-day expiry. There is no server-side revocation; logging out deletes the token on that device.
+- **Sessions:** HS256 JWTs with a 3-day expiry. Each token carries the user's `tokenVersion`, and changing the password bumps it, which signs out every other device. Logging out deletes the token on that device.
+- **Accounts:** emails are trimmed and lowercased before sign-up, so `A@x.com` and `a@x.com` can't become two accounts (migration `20261201120000_normalize_emails` lowercases existing rows where that causes no clash). Two simultaneous sign-ups for the same email or username get `CONFLICT`, never a 500.
 - **Rate limits** (in memory, reset on restart):
 
   | Action | Limit |
   |---|---|
   | Any request | 300 / min per IP |
+  | Login (and password re-checks) | 10 / 15 min per IP + username, cleared on success |
+  | Register | 5 / hour per IP |
   | Link chess account | 10 / 15 min per user |
   | Batched calls | 10 per request |
 
 - **Errors:** in production, internal errors return a generic message and no stack trace; validation errors return the first readable message.
 - **Requests:** 64 KB body limit, CORS allow-list, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`.
 - **Upstream calls:** chess usernames limited to `[A-Za-z0-9_-]`, URL-encoded, 8 s timeout.
-- **Network:** reachable only over Tailscale. Traffic is HTTP inside the encrypted tunnel - add HTTPS before exposing the API any other way.
+- **Network:** Caddy terminates HTTPS and is the only published service.
+
+## Tests
+
+```bash
+cd apps/api && npm test
+```
+
+The tests run against an in-memory fake database, so no Postgres is needed. `src/security/` holds the pen tests. `frontendClaims*.test.ts` checks every promise `FRONTEND_CHANGES.md` makes to the client, so a failure there means the doc and the server disagree.
