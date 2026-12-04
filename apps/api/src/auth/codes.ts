@@ -1,6 +1,6 @@
 /* apps/api/src/auth/codes.ts */
 
-import { createHash, randomInt } from 'node:crypto';
+import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import type { CodePurpose } from '@chessbox/shared';
 import { sendCodeEmail } from '../email/mailer';
@@ -10,6 +10,8 @@ import type { Context } from '../trpc';
 // R7: 6-digit codes emailed to verify an address or reset a password. 15 minutes, 5 tries and one use
 // make a slow hash unnecessary: only the SHA-256 is stored, compared in constant time
 const CODE_LIFETIME_MS = 15 * 60_000;
+export const MAX_CODE_TRIES = 5;
+export const CODE_REJECTED = 'That code is wrong or has expired.';
 
 const hashCode = (code: string) => createHash('sha256').update(code).digest('hex');
 
@@ -52,4 +54,29 @@ export async function issueCode(prisma: Context['prisma'], user: { id: string; e
     release();
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: "Couldn't send the email. Try again in a minute." });
   }
+}
+
+/**
+ * true if `code` is the live code for the user + purpose, which it then uses up. Every attempt counts
+ * one try before the compare, so parallel guesses can't get past the 5-try limit
+ */
+export async function consumeCode(prisma: Context['prisma'], userId: string, purpose: CodePurpose, code: string) {
+  const now = new Date();
+  const live = await prisma.emailCode.findFirst({
+    where: { userId, purpose, usedAt: null, expiresAt: { gt: now } },
+    orderBy: { createdAt: 'desc' },
+  });
+  if (!live) return false;
+
+  const claimed = await prisma.emailCode.updateMany({
+    where: { id: live.id, usedAt: null, tries: { lt: MAX_CODE_TRIES } },
+    data: { tries: { increment: 1 } },
+  });
+  if (claimed.count === 0) return false;
+
+  if (!timingSafeEqual(Buffer.from(hashCode(code), 'hex'), Buffer.from(live.codeHash, 'hex'))) return false;
+
+  // single use: if two right guesses race, only one marks it used
+  const used = await prisma.emailCode.updateMany({ where: { id: live.id, usedAt: null }, data: { usedAt: now } });
+  return used.count === 1;
 }

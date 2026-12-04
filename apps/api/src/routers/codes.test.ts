@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { appRouter } from './appRouter';
 import { fakePrisma } from '../testing/fakePrisma';
+import { userIdFromHeader } from '../auth/token';
 import { lastCodeFor, mailerControl, outbox } from '../testing/outbox';
 
 // R7: emailed codes. The limiters are module-wide, so every test uses its own IP and addresses
@@ -109,5 +110,123 @@ describe('auth.sendCode', () => {
     const { asGuest } = setup();
     await expect(asGuest.auth.sendCode({ email: 'not-an-email', purpose: 'verify' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     await expect(asGuest.auth.sendCode({ email: 'a@example.com', purpose: 'login' as never })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+});
+
+describe('sign-up with an emailed code (register, login, verifyEmail)', () => {
+  const signUp = (s: ReturnType<typeof setup>) =>
+    s.asGuest.auth.register({ email: `New${s.i}@Example.com`, username: `new${s.i}`, password: 'password1' });
+
+  it('register sends a code and no token; the code signs in and verifies the address', async () => {
+    const s = setup();
+    const email = `new${s.i}@example.com`;
+    await expect(signUp(s)).resolves.toEqual({ needsVerification: true, email });
+    const row = s.db.rows.find(r => r.email === email)!;
+    expect(row.emailVerifiedAt).toBeNull();
+
+    const res = await s.asGuest.auth.verifyEmail({ email, code: lastCodeFor(email)! });
+    expect(res).toEqual({ token: expect.any(String), user: { id: row.id, username: `new${s.i}` } });
+    expect(await userIdFromHeader(s.db.prisma, `Bearer ${res.token}`)).toBe(row.id);
+    expect(row.emailVerifiedAt).toBeInstanceOf(Date);
+    await expect(s.asGuest.auth.login({ username: `new${s.i}`, password: 'password1' })).resolves.toMatchObject({ user: { id: row.id } });
+  });
+
+  it('login refuses an unverified account with FORBIDDEN, but only once the password is right', async () => {
+    const s = setup();
+    await signUp(s);
+    await expect(s.asGuest.auth.login({ username: `new${s.i}`, password: 'password1' }))
+      .rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Verify your email first' });
+    await expect(s.asGuest.auth.login({ username: `new${s.i}`, password: 'wrong-pass' }))
+      .rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid credentials' });
+  });
+
+  it('when the email fails, sign-up still succeeds and "send again" works straight away', async () => {
+    const s = setup();
+    const email = `new${s.i}@example.com`;
+    mailerControl.failNext = true;
+    await expect(signUp(s)).resolves.toEqual({ needsVerification: true, email });
+    expect(s.db.codes).toHaveLength(0);
+    await s.asGuest.auth.sendCode({ email, purpose: 'verify' });
+    await expect(s.asGuest.auth.verifyEmail({ email, code: lastCodeFor(email)! })).resolves.toMatchObject({ token: expect.any(String) });
+  });
+
+  it('signing up within a minute of someone asking a code for that address still makes the account', async () => {
+    const s = setup();
+    const email = `new${s.i}@example.com`;
+    await s.asGuest.auth.sendCode({ email, purpose: 'verify' }); // no account yet: nothing sent, cooldown starts
+    await expect(signUp(s)).resolves.toEqual({ needsVerification: true, email });
+    expect(outbox).toHaveLength(0);
+    expect(s.db.rows.some(r => r.email === email)).toBe(true);
+  });
+
+  it('accepts the code with spaces around it', async () => {
+    const { asGuest, unverified } = setup();
+    await asGuest.auth.sendCode({ email: unverified, purpose: 'verify' });
+    await expect(asGuest.auth.verifyEmail({ email: unverified, code: ` ${lastCodeFor(unverified)} ` })).resolves.toMatchObject({ token: expect.any(String) });
+  });
+
+  it('allows 4 wrong tries and then the right code, but the code is dead after 5 wrong ones', async () => {
+    const wrong = (code: string) => (code === '000000' ? '000001' : '000000');
+    const a = setup();
+    await a.asGuest.auth.sendCode({ email: a.unverified, purpose: 'verify' });
+    const codeA = lastCodeFor(a.unverified)!;
+    for (let k = 0; k < 4; k++) {
+      await expect(a.asGuest.auth.verifyEmail({ email: a.unverified, code: wrong(codeA) }))
+        .rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'That code is wrong or has expired.' });
+    }
+    await expect(a.asGuest.auth.verifyEmail({ email: a.unverified, code: codeA })).resolves.toMatchObject({ token: expect.any(String) });
+
+    const b = setup();
+    await b.asGuest.auth.sendCode({ email: b.unverified, purpose: 'verify' });
+    const codeB = lastCodeFor(b.unverified)!;
+    for (let k = 0; k < 5; k++) await expect(b.asGuest.auth.verifyEmail({ email: b.unverified, code: wrong(codeB) })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(b.asGuest.auth.verifyEmail({ email: b.unverified, code: codeB }))
+      .rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'That code is wrong or has expired.' });
+    expect(b.db.rows.find(r => r.id === 'unverified')!.emailVerifiedAt).toBeNull();
+  });
+
+  it('never lets more than 5 guesses through, even sent all at once', async () => {
+    const { db, asGuest, unverified } = setup();
+    await asGuest.auth.sendCode({ email: unverified, purpose: 'verify' });
+    const code = lastCodeFor(unverified)!;
+    const guesses = Array.from({ length: 9 }, (_, k) => String((Number(code) + k + 1) % 1_000_000).padStart(6, '0'));
+    await Promise.allSettled(guesses.map(g => asGuest.auth.verifyEmail({ email: unverified, code: g })));
+    expect(db.codes[0].tries).toBe(5);
+    await expect(asGuest.auth.verifyEmail({ email: unverified, code })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('refuses a code after 15 minutes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { asGuest, unverified } = setup();
+    await asGuest.auth.sendCode({ email: unverified, purpose: 'verify' });
+    vi.setSystemTime(Date.now() + 15 * 60_000 + 1000);
+    await expect(asGuest.auth.verifyEmail({ email: unverified, code: lastCodeFor(unverified)! }))
+      .rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'That code is wrong or has expired.' });
+  });
+
+  it('a code works once, an older code dies when a new one is sent, and a reset code cannot verify', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { asGuest, unverified } = setup();
+    await asGuest.auth.sendCode({ email: unverified, purpose: 'reset' });
+    const resetCode = lastCodeFor(unverified)!;
+    await asGuest.auth.sendCode({ email: unverified, purpose: 'verify' });
+    const first = lastCodeFor(unverified)!;
+    vi.setSystemTime(Date.now() + 61_000);
+    await asGuest.auth.sendCode({ email: unverified, purpose: 'verify' });
+    const second = lastCodeFor(unverified)!;
+
+    if (resetCode !== second) await expect(asGuest.auth.verifyEmail({ email: unverified, code: resetCode })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    if (first !== second) await expect(asGuest.auth.verifyEmail({ email: unverified, code: first })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(asGuest.auth.verifyEmail({ email: unverified, code: second })).resolves.toMatchObject({ token: expect.any(String) });
+    await expect(asGuest.auth.verifyEmail({ email: unverified, code: second })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('answers an unknown address exactly like a wrong code, and refuses a code that is not 6 digits', async () => {
+    const { asGuest, i } = setup();
+    await expect(asGuest.auth.verifyEmail({ email: `nobody${i}@example.com`, code: '123456' }))
+      .rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'That code is wrong or has expired.' });
+    for (const code of ['12345', '1234567', 'abcdef', '']) {
+      await expect(asGuest.auth.verifyEmail({ email: `nobody${i}@example.com`, code })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
   });
 });

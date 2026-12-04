@@ -99,7 +99,7 @@ describe('register email normalisation', () => {
   it('stores the email trimmed and lowercased', async () => {
     const { db, asGuest } = setup();
     const res = await asGuest.auth.register({ email: '  New.Person@Example.COM ', username: 'newperson', password: 'password1' });
-    expect(res.user.email).toBe('new.person@example.com');
+    expect(res).toEqual({ needsVerification: true, email: 'new.person@example.com' });
     expect(db.rows.find(r => r.username === 'newperson')!.email).toBe('new.person@example.com');
   });
 
@@ -263,7 +263,7 @@ describe('user.deleteAccount (D62)', () => {
     const { asGuest, asHarry } = setup();
     await asHarry.user.deleteAccount({ password: 'correct-horse' });
     await expect(asGuest.auth.login({ username: 'harry', password: 'correct-horse' })).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid credentials' });
-    await expect(asGuest.auth.register({ email: 'h@example.com', username: 'harry', password: 'password1' })).resolves.toMatchObject({ user: { username: 'harry' } });
+    await expect(asGuest.auth.register({ email: 'h@example.com', username: 'harry', password: 'password1' })).resolves.toEqual({ needsVerification: true, email: 'h@example.com' });
   });
 
   it('refuses a wrong password and keeps the account', async () => {

@@ -1,11 +1,14 @@
 /*apps/api/src/routers/auth.ts*/
 
 import { TRPCError } from '@trpc/server';
-import { loginInputSchema, registerInputSchema, sendCodeInputSchema, sendCodeOutputSchema } from '@chessbox/shared';
+import {
+  loginInputSchema, registerInputSchema, registerOutputSchema, sendCodeInputSchema, sendCodeOutputSchema,
+  verifyEmailInputSchema, verifyEmailOutputSchema,
+} from '@chessbox/shared';
 import { Prisma } from '../generated/prisma/client';
 import { hashPassword, verifyPassword } from '../auth/password';
 import { signToken } from '../auth/token';
-import { claimCodeSlot, issueCode } from '../auth/codes';
+import { claimCodeSlot, consumeCode, issueCode, CODE_REJECTED } from '../auth/codes';
 import { router, publicProcedure, protectedProcedure, enforceLimit } from '../trpc';
 import { limits, loginKey } from '../security/rateLimit';
 
@@ -23,7 +26,7 @@ function clashedOnEmail(err: Prisma.PrismaClientKnownRequestError) {
 }
 
 export const authRouter = router({
-  register: publicProcedure.input(registerInputSchema).mutation(async ({ input, ctx }) => {
+  register: publicProcedure.input(registerInputSchema).output(registerOutputSchema).mutation(async ({ input, ctx }) => {
       enforceLimit(limits.register, ctx.ip);
       const existing = await ctx.prisma.user.findFirst({
         where: { OR: [{ email: input.email }, { username: input.username }] },
@@ -51,10 +54,16 @@ export const authRouter = router({
         throw err;
       }
 
-      return {
-        token: signToken(user.id, user.tokenVersion),
-        user: { id: user.id, username: user.username, email: user.email },
-      };
+      // R7: the account starts unverified and signs in through the emailed code. If the email can't go out
+      // now (Resend down, or a code for this address was asked for in the last minute), the account still
+      // exists and the code screen's "send again" covers it
+      try {
+        await issueCode(ctx.prisma, user, 'verify', claimCodeSlot(user.email, 'verify'));
+      } catch (err) {
+        if (!(err instanceof TRPCError)) throw err;
+      }
+
+      return { needsVerification: true as const, email: user.email };
     }),
 
   login: publicProcedure.input(loginInputSchema).mutation(async ({ input, ctx }) => {
@@ -78,6 +87,11 @@ export const authRouter = router({
       }
       limits.login.reset(limitKey);
 
+      // only after the password, so this never tells a stranger anything
+      if (!user.emailVerifiedAt) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Verify your email first' });
+      }
+
       return {
         token: signToken(user.id, user.tokenVersion),
         user: { id: user.id, username: user.username },
@@ -95,6 +109,21 @@ export const authRouter = router({
       await issueCode(ctx.prisma, user, input.purpose, release);
     }
     return { ok: true as const };
+  }),
+
+  // R7: the emailed 'verify' code marks the address verified and signs in
+  verifyEmail: publicProcedure.input(verifyEmailInputSchema).output(verifyEmailOutputSchema).mutation(async ({ input, ctx }) => {
+    enforceLimit(limits.login, loginKey(ctx.ip, input.email));
+    const user = await ctx.prisma.user.findUnique({ where: { email: input.email } });
+    if (!user || !(await consumeCode(ctx.prisma, user.id, 'verify', input.code))) {
+      throw new TRPCError({ code: 'BAD_REQUEST', message: CODE_REJECTED });
+    }
+
+    await ctx.prisma.user.update({ where: { id: user.id }, data: { emailVerifiedAt: user.emailVerifiedAt ?? new Date() } });
+    return {
+      token: signToken(user.id, user.tokenVersion),
+      user: { id: user.id, username: user.username },
+    };
   }),
 
    me: protectedProcedure

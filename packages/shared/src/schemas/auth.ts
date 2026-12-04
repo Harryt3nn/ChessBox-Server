@@ -58,13 +58,10 @@ export const registerInputSchema = z.object({
 
 export type RegisterInput = z.infer<typeof registerInputSchema>;
 
+// R7: sign-up no longer signs in; the emailed code does (auth.verifyEmail)
 export const registerOutputSchema = z.object({
-  user: z.object({
-    id: z.string(),
-    username: z.string(),
-    email: z.string(),
-  }),
-  token: z.string(),
+  needsVerification: z.literal(true),
+  email: z.string(),
 });
 export type RegisterOutput = z.infer<typeof registerOutputSchema>;
 
@@ -122,3 +119,13 @@ export const sendCodeOutputSchema = z.object({
   ok: z.literal(true),
 });
 export type SendCodeOutput = z.infer<typeof sendCodeOutputSchema>;
+
+export const verifyEmailInputSchema = z.object({
+  email: emailSchema,
+  code: codeSchema,
+});
+export type VerifyEmailInput = z.infer<typeof verifyEmailInputSchema>;
+
+// a right code signs in, so this is what login returns
+export const verifyEmailOutputSchema = loginOutputSchema;
+export type VerifyEmailOutput = z.infer<typeof verifyEmailOutputSchema>;
