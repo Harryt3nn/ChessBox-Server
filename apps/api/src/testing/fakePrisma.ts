@@ -39,9 +39,15 @@ export function fakePrisma(seed: Partial<UserRow>[] = []) {
     ...r,
   }));
 
+  // the field whose unique index `data` would break, if any
   const uniqueClash = (data: Partial<UserRow>, self?: UserRow) =>
-    rows.some(r => r !== self && ((data.username && r.username === data.username) || (data.email && r.email === data.email)));
-  const p2002 = () => new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: 'test' });
+    (['username', 'email'] as const).find(field => data[field] && rows.some(r => r !== self && r[field] === data[field]));
+  // shaped like the error @prisma/adapter-pg gives on Postgres: the index name, no meta.target
+  const p2002 = (field: string) => new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+    code: 'P2002',
+    clientVersion: 'test',
+    meta: { modelName: 'User', driverAdapterError: { cause: { kind: 'UniqueConstraintViolation', constraint: { index: `User_${field}_key` } } } },
+  });
 
   const user = {
     findUnique: async ({ where, select }: { where: Where; select?: Record<string, boolean> }) => {
@@ -50,7 +56,8 @@ export function fakePrisma(seed: Partial<UserRow>[] = []) {
     },
     findFirst: async ({ where }: { where: { OR: Where[] } }) => rows.find(r => where.OR.some(w => matches(r, w))) ?? null,
     create: async ({ data }: { data: Pick<UserRow, 'username' | 'email' | 'passwordHash'> }) => {
-      if (uniqueClash(data)) throw p2002();
+      const clash = uniqueClash(data);
+      if (clash) throw p2002(clash);
       const row = { id: `user-${rows.length}`, createdAt: new Date(), lichessName: null, chesscomName: null, tokenVersion: 0, ...data };
       rows.push(row);
       return row;
@@ -59,10 +66,16 @@ export function fakePrisma(seed: Partial<UserRow>[] = []) {
       const row = rows.find(r => matches(r, where));
       if (!row) throw new Error('Record to update not found');
       const { tokenVersion, ...fields } = data;
-      if (uniqueClash(fields, row)) throw p2002();
+      const clash = uniqueClash(fields, row);
+      if (clash) throw p2002(clash);
       Object.assign(row, fields);
       if (tokenVersion) row.tokenVersion += tokenVersion.increment;
       return pick(row, select);
+    },
+    delete: async ({ where }: { where: Where }) => {
+      const index = rows.findIndex(r => matches(r, where));
+      if (index === -1) throw new Prisma.PrismaClientKnownRequestError('Record to delete does not exist', { code: 'P2025', clientVersion: 'test' });
+      return rows.splice(index, 1)[0];
     },
   };
 

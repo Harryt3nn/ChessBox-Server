@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import jwt from 'jsonwebtoken';
 import { appRouter } from './appRouter';
+import { Prisma } from '../generated/prisma/client';
 import { hashPassword, verifyPassword } from '../auth/password';
 import { userIdFromHeader } from '../auth/token';
 import { env } from '../env';
@@ -59,6 +60,30 @@ describe('login rate limit (D26)', () => {
   });
 });
 
+describe('login input checks shape only', () => {
+  it('lets in an older account whose name and password break the current sign-up rules', async () => {
+    const oldHash = await hashPassword('short');
+    const db = fakePrisma([{ id: 'old', username: 'ab', email: 'old@example.com', passwordHash: oldHash }]);
+    const asGuest = appRouter.createCaller({ prisma: db.prisma, userId: null, ip: freshIp() });
+    await expect(asGuest.auth.login({ username: 'ab', password: 'short' })).resolves.toMatchObject({ user: { id: 'old', username: 'ab' } });
+  });
+
+  it('accepts up to 64 / 128 chars and refuses one more, or an empty field', async () => {
+    const { asGuest } = setup();
+    await expect(asGuest.auth.login({ username: 'u'.repeat(64), password: 'p'.repeat(128) }))
+      .rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid credentials' });
+    for (const input of [{ username: 'u'.repeat(65), password: 'password1' }, { username: 'harry', password: 'p'.repeat(129) }, { username: '', password: 'password1' }, { username: 'harry', password: '' }]) {
+      await expect(asGuest.auth.login(input)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+  });
+
+  it('answers a wrong password or a name sign-up would never allow with the same Invalid credentials', async () => {
+    const { asGuest } = setup();
+    await expect(asGuest.auth.login({ username: 'harry', password: 'x' })).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid credentials' });
+    await expect(asGuest.auth.login({ username: 'no spaces!', password: 'correct-horse' })).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid credentials' });
+  });
+});
+
 describe('register rate limit (D26)', () => {
   it('allows 5 sign-ups per IP per hour, then refuses', async () => {
     const { asGuest } = setup();
@@ -67,6 +92,74 @@ describe('register rate limit (D26)', () => {
     }
     await expect(asGuest.auth.register({ email: 'six@example.com', username: 'newbie6', password: 'password1' }))
       .rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+  });
+});
+
+describe('register email normalisation', () => {
+  it('stores the email trimmed and lowercased', async () => {
+    const { db, asGuest } = setup();
+    const res = await asGuest.auth.register({ email: '  New.Person@Example.COM ', username: 'newperson', password: 'password1' });
+    expect(res.user.email).toBe('new.person@example.com');
+    expect(db.rows.find(r => r.username === 'newperson')!.email).toBe('new.person@example.com');
+  });
+
+  it('treats a differently-cased copy of a taken email as taken', async () => {
+    const { db, asGuest } = setup();
+    await expect(asGuest.auth.register({ email: ' H@EXAMPLE.com', username: 'harry2', password: 'password1' }))
+      .rejects.toMatchObject({ code: 'CONFLICT', message: 'Email already in use' });
+    expect(db.rows.some(r => r.username === 'harry2')).toBe(false);
+  });
+
+  it('still refuses something that is not an email once trimmed', async () => {
+    const { asGuest } = setup();
+    for (const email of ['   ', ' not-an-email ', 'two words@example.com']) {
+      await expect(asGuest.auth.register({ email, username: 'newperson', password: 'password1' }))
+        .rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+  });
+});
+
+describe('register race (two sign-ups at once)', () => {
+  // both sign-ups pass the duplicate check before either is saved, as two requests at once would
+  function racing() {
+    const s = setup();
+    s.db.prisma.user.findFirst = (async () => null) as never;
+    return s;
+  }
+
+  it('lets one of two simultaneous sign-ups for the same name win and tells the other it is taken', async () => {
+    const { db, asGuest } = setup();
+    const results = await Promise.allSettled([
+      asGuest.auth.register({ email: 'one@example.com', username: 'samename', password: 'password1' }),
+      asGuest.auth.register({ email: 'two@example.com', username: 'samename', password: 'password1' }),
+    ]);
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find(r => r.status === 'rejected')).toMatchObject({ reason: { code: 'CONFLICT', message: 'Username already taken' } });
+    expect(db.rows.filter(r => r.username === 'samename')).toHaveLength(1);
+  });
+
+  it('names the email when that is the index that clashed', async () => {
+    const { asGuest } = racing();
+    await expect(asGuest.auth.register({ email: 'h@example.com', username: 'brandnew', password: 'password1' }))
+      .rejects.toMatchObject({ code: 'CONFLICT', message: 'Email already in use' });
+    await expect(asGuest.auth.register({ email: 'fresh@example.com', username: 'harry', password: 'password1' }))
+      .rejects.toMatchObject({ code: 'CONFLICT', message: 'Username already taken' });
+  });
+
+  it('also reads the classic engine shape, where meta.target lists the fields', async () => {
+    const { db, asGuest } = setup();
+    db.prisma.user.create = (async () => {
+      throw new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: 'test', meta: { target: ['email'] } });
+    }) as never;
+    await expect(asGuest.auth.register({ email: 'new@example.com', username: 'brandnew', password: 'password1' }))
+      .rejects.toMatchObject({ code: 'CONFLICT', message: 'Email already in use' });
+  });
+
+  it('passes any other database error on instead of calling it a conflict', async () => {
+    const { db, asGuest } = setup();
+    db.prisma.user.create = (async () => { throw new Error('connection lost'); }) as never;
+    await expect(asGuest.auth.register({ email: 'new@example.com', username: 'brandnew', password: 'password1' }))
+      .rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
   });
 });
 
@@ -145,6 +238,71 @@ describe('user.changeUsername (D28)', () => {
     const { asHarry } = setup();
     await expect(asHarry.user.changeUsername({ password: 'correct-horse', newUsername: 'no spaces!' }))
       .rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+});
+
+describe('user.deleteAccount (D62)', () => {
+  const bearer = (token: string) => `Bearer ${token}`;
+
+  it('deletes the account when the password is right, and the other devices are signed out', async () => {
+    const { db, asGuest, asHarry, ip } = setup();
+    const otherDevice = (await asGuest.auth.login({ username: 'harry', password: 'correct-horse' })).token;
+    db.rows.find(r => r.id === 'harry')!.lichessName = 'harry_lichess';
+
+    await expect(asHarry.user.deleteAccount({ password: 'correct-horse' })).resolves.toEqual({ ok: true });
+    expect(db.rows.some(r => r.id === 'harry')).toBe(false);
+
+    // the other device's token still decodes to the id, and auth.me answers NOT_FOUND, which the desktop treats as signed out
+    const userId = await userIdFromHeader(db.prisma, bearer(otherDevice));
+    expect(userId).toBe('harry');
+    const asOtherDevice = appRouter.createCaller({ prisma: db.prisma, userId, ip });
+    await expect(asOtherDevice.auth.me()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('frees the name and email, and the old login no longer works', async () => {
+    const { asGuest, asHarry } = setup();
+    await asHarry.user.deleteAccount({ password: 'correct-horse' });
+    await expect(asGuest.auth.login({ username: 'harry', password: 'correct-horse' })).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid credentials' });
+    await expect(asGuest.auth.register({ email: 'h@example.com', username: 'harry', password: 'password1' })).resolves.toMatchObject({ user: { username: 'harry' } });
+  });
+
+  it('refuses a wrong password and keeps the account', async () => {
+    const { db, asHarry } = setup();
+    await expect(asHarry.user.deleteAccount({ password: 'nope-nope' }))
+      .rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Current password is incorrect' });
+    expect(db.rows.some(r => r.id === 'harry')).toBe(true);
+  });
+
+  it('shares the login limit, so it is no faster for guessing than the login screen', async () => {
+    const { db, asGuest, asHarry } = setup();
+    await failLogins(asGuest, 10);
+    await expect(asHarry.user.deleteAccount({ password: 'correct-horse' })).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    expect(db.rows.some(r => r.id === 'harry')).toBe(true);
+  });
+
+  it('checks only the shape of the password: empty or over 128 chars is refused, 128 is checked', async () => {
+    const { db, asHarry } = setup();
+    await expect(asHarry.user.deleteAccount({ password: '' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(asHarry.user.deleteAccount({ password: 'p'.repeat(129) })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(asHarry.user.deleteAccount({ password: 'p'.repeat(128) })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(db.rows.some(r => r.id === 'harry')).toBe(true);
+  });
+
+  it('needs a signed-in user, and a second delete from a stale token is NOT_FOUND', async () => {
+    const { asGuest, asHarry } = setup();
+    await expect(asGuest.user.deleteAccount({ password: 'correct-horse' })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await asHarry.user.deleteAccount({ password: 'correct-horse' });
+    await expect(asHarry.user.deleteAccount({ password: 'correct-horse' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('answers NOT_FOUND if another device deleted the account between the password check and the delete', async () => {
+    const { db, asHarry } = setup();
+    const realDelete = db.prisma.user.delete;
+    db.prisma.user.delete = (async (args: { where: { id: string } }) => {
+      await realDelete(args as never); // the other device wins
+      return realDelete(args as never);
+    }) as never;
+    await expect(asHarry.user.deleteAccount({ password: 'correct-horse' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 });
 

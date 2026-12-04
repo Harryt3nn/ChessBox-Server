@@ -1,7 +1,7 @@
 /*apps/api/src/routers/user.ts*/
 
 import { TRPCError } from '@trpc/server';
-import { changePasswordInputSchema, changePasswordOutputSchema, changeUsernameInputSchema } from '@chessbox/shared';
+import { changePasswordInputSchema, changePasswordOutputSchema, changeUsernameInputSchema, deleteAccountInputSchema, deleteAccountOutputSchema } from '@chessbox/shared';
 import { Prisma } from '../generated/prisma/client';
 import { hashPassword, verifyPassword } from '../auth/password';
 import { signToken } from '../auth/token';
@@ -58,5 +58,21 @@ export const userRouter = router({
       throw err;
     }
     return { username: input.newUsername };
+  }),
+
+  // D62: removes the User row and everything on it (email, password hash, linked names, token version).
+  // Other devices still hold a token for this id; their calls then answer NOT_FOUND, which signs them out (D13)
+  deleteAccount: protectedProcedure.input(deleteAccountInputSchema).output(deleteAccountOutputSchema).mutation(async ({ input, ctx }) => {
+    await confirmPassword(ctx, input.password);
+    try {
+      await ctx.prisma.user.delete({ where: { id: ctx.userId } });
+    } catch (err) {
+      // another device deleted it between the password check and here
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+        throw new TRPCError({ code: 'NOT_FOUND' });
+      }
+      throw err;
+    }
+    return { ok: true as const };
   }),
 });

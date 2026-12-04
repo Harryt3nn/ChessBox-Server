@@ -28,9 +28,11 @@ export const usernameSchema = z
   .min(8, 'Password must be at least 8 characters')
   .max(64, 'Password must be at most 64 characters');
 
+  // login only checks the shape: the real check is against the database, and holding it to the
+  // sign-up rules would lock out existing accounts if those rules are ever tightened
   export const loginInputSchema = z.object({
-  username: usernameSchema,
-  password: passwordSchema,
+  username: z.string().min(1, 'Username is required').max(64),
+  password: z.string().min(1, 'Password is required').max(128),
 });
 export type LoginInput = z.infer<typeof loginInputSchema>;
 
@@ -44,7 +46,8 @@ export const loginOutputSchema = z.object({
 });
 export type LoginOutput = z.infer<typeof loginOutputSchema>;
 
-export const emailSchema = z.string().email();
+// trimmed and lowercased before the format check, so the duplicate check on register is case-insensitive
+export const emailSchema = z.string().trim().toLowerCase().pipe(z.email());
 
 export const registerInputSchema = z.object({
   email: emailSchema,
@@ -90,3 +93,14 @@ export const changeUsernameInputSchema = z.object({
   newUsername: usernameSchema,
 });
 export type ChangeUsernameInput = z.infer<typeof changeUsernameInputSchema>;
+
+// D62: deleting the account re-asks the password. Like the login form it only checks shape
+export const deleteAccountInputSchema = z.object({
+  password: z.string().min(1, 'Enter your password').max(128, 'Password must be at most 128 characters'),
+});
+export type DeleteAccountInput = z.infer<typeof deleteAccountInputSchema>;
+
+export const deleteAccountOutputSchema = z.object({
+  ok: z.literal(true),
+});
+export type DeleteAccountOutput = z.infer<typeof deleteAccountOutputSchema>;
