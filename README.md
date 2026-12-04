@@ -30,10 +30,11 @@ Copy `apps/api/.env.example` to `apps/api/.env` and fill it in. `.env` is gitign
 |---|---|---|
 | `POSTGRES_PASSWORD` | yes | Password for the Postgres container |
 | `JWT_SECRET` | yes | Signs session tokens. Use a long random value, e.g. `openssl rand -base64 48`. Changing it signs everyone out |
+| `RESEND_API_KEY` | yes | Resend API key, used to email sign-up and password reset codes |
 | `CORS_ORIGINS` | no | Comma-separated allowed origins. Default `http://localhost:3000,null` (Electron dev server and the packaged `file://` app) |
 | `DATABASE_URL` | dev only | Only for `npm run dev` outside Docker; Compose builds its own |
 
-The API refuses to start if `JWT_SECRET` or `DATABASE_URL` is missing.
+The API refuses to start if `JWT_SECRET`, `DATABASE_URL` or `RESEND_API_KEY` is missing.
 
 ## Running
 

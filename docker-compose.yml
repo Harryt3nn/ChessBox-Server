@@ -23,6 +23,7 @@ services:
       NODE_ENV: production
       DATABASE_URL: postgresql://chessbox:${POSTGRES_PASSWORD}@postgres:5432/chessbox
       JWT_SECRET: ${JWT_SECRET}
+      RESEND_API_KEY: ${RESEND_API_KEY}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,null}
     depends_on:
       - postgres
