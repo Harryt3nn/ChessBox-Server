@@ -20,4 +20,28 @@ model User {
   lichessName String?
   chesscomName String?
   tokenVersion Int      @default(0)
+  // R7: null until the address is proven with a code; accounts from before R7 were backfilled as verified (D67)
+  emailVerifiedAt DateTime?
+  emailCodes   EmailCode[]
+}
+
+enum CodePurpose {
+  verify
+  reset
+}
+
+// R7: one emailed 6-digit code. Only a SHA-256 hash is stored; a code is dead once used,
+// expired (15 min) or after 5 wrong tries. Deleted with its user
+model EmailCode {
+  id        String      @id @default(uuid())
+  userId    String
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  purpose   CodePurpose
+  codeHash  String
+  expiresAt DateTime
+  tries     Int         @default(0)
+  usedAt    DateTime?
+  createdAt DateTime    @default(now())
+
+  @@index([userId, purpose])
 }

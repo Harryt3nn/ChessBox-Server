@@ -9,7 +9,9 @@
 * 🟢 You can import this file directly.
 */
 
+export const CodePurpose = {
+  verify: 'verify',
+  reset: 'reset'
+} as const
 
-
-// This file is empty because there are no enums in the schema.
-export {}
+export type CodePurpose = (typeof CodePurpose)[keyof typeof CodePurpose]

@@ -14,6 +14,7 @@ interface UserRow {
   lichessName: string | null;
   chesscomName: string | null;
   tokenVersion: number;
+  emailVerifiedAt: Date | null;
 }
 
 type Where = Partial<Pick<UserRow, 'id' | 'username' | 'email'>>;
@@ -36,6 +37,8 @@ export function fakePrisma(seed: Partial<UserRow>[] = []) {
     lichessName: null,
     chesscomName: null,
     tokenVersion: 0,
+    // seeded accounts are verified, like every account from before R7 (D67)
+    emailVerifiedAt: new Date(0),
     ...r,
   }));
 
@@ -58,7 +61,7 @@ export function fakePrisma(seed: Partial<UserRow>[] = []) {
     create: async ({ data }: { data: Pick<UserRow, 'username' | 'email' | 'passwordHash'> }) => {
       const clash = uniqueClash(data);
       if (clash) throw p2002(clash);
-      const row = { id: `user-${rows.length}`, createdAt: new Date(), lichessName: null, chesscomName: null, tokenVersion: 0, ...data };
+      const row = { id: `user-${rows.length}`, createdAt: new Date(), lichessName: null, chesscomName: null, tokenVersion: 0, emailVerifiedAt: null, ...data };
       rows.push(row);
       return row;
     },

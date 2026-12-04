@@ -46,3 +46,8 @@ export { Prisma }
  * 
  */
 export type User = Prisma.UserModel
+/**
+ * Model EmailCode
+ * 
+ */
+export type EmailCode = Prisma.EmailCodeModel
