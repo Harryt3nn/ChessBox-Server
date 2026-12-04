@@ -28,9 +28,11 @@ export const usernameSchema = z
   .min(8, 'Password must be at least 8 characters')
   .max(64, 'Password must be at most 64 characters');
 
+  // login only checks the shape: the real check is against the database, and holding it to the
+  // sign-up rules would lock out existing accounts if those rules are ever tightened
   export const loginInputSchema = z.object({
-  username: usernameSchema,
-  password: passwordSchema,
+  username: z.string().min(1, 'Username is required').max(64),
+  password: z.string().min(1, 'Password is required').max(128),
 });
 export type LoginInput = z.infer<typeof loginInputSchema>;
 

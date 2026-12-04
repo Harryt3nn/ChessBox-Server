@@ -59,6 +59,30 @@ describe('login rate limit (D26)', () => {
   });
 });
 
+describe('login input checks shape only', () => {
+  it('lets in an older account whose name and password break the current sign-up rules', async () => {
+    const oldHash = await hashPassword('short');
+    const db = fakePrisma([{ id: 'old', username: 'ab', email: 'old@example.com', passwordHash: oldHash }]);
+    const asGuest = appRouter.createCaller({ prisma: db.prisma, userId: null, ip: freshIp() });
+    await expect(asGuest.auth.login({ username: 'ab', password: 'short' })).resolves.toMatchObject({ user: { id: 'old', username: 'ab' } });
+  });
+
+  it('accepts up to 64 / 128 chars and refuses one more, or an empty field', async () => {
+    const { asGuest } = setup();
+    await expect(asGuest.auth.login({ username: 'u'.repeat(64), password: 'p'.repeat(128) }))
+      .rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid credentials' });
+    for (const input of [{ username: 'u'.repeat(65), password: 'password1' }, { username: 'harry', password: 'p'.repeat(129) }, { username: '', password: 'password1' }, { username: 'harry', password: '' }]) {
+      await expect(asGuest.auth.login(input)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+  });
+
+  it('answers a wrong password or a name sign-up would never allow with the same Invalid credentials', async () => {
+    const { asGuest } = setup();
+    await expect(asGuest.auth.login({ username: 'harry', password: 'x' })).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid credentials' });
+    await expect(asGuest.auth.login({ username: 'no spaces!', password: 'correct-horse' })).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid credentials' });
+  });
+});
+
 describe('register rate limit (D26)', () => {
   it('allows 5 sign-ups per IP per hour, then refuses', async () => {
     const { asGuest } = setup();
