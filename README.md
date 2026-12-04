@@ -63,8 +63,11 @@ All procedures are under `/trpc`. Inputs are validated with the zod schemas in `
 
 | Procedure | Access | Description |
 |---|---|---|
-| `auth.register` | public | Create account, return a session token |
-| `auth.login` | public | Sign in with `username` and `password` |
+| `auth.register` | public | Create an unverified account and email it a code. Returns `{ needsVerification, email }`, no token |
+| `auth.verifyEmail` | public | Check the emailed code, mark the address verified and sign in (same output as `auth.login`) |
+| `auth.sendCode` | public | Email a new code: `verify` for an unverified account, `reset` for any account. Same answer for addresses with no account |
+| `auth.resetPassword` | public | Set a new password with a `reset` code; signs every device out |
+| `auth.login` | public | Sign in with `username` and `password`. An unverified account gets `FORBIDDEN` once the password is right |
 | `auth.me` | signed in | Current user - never includes the password hash |
 | `connections.connectLichess` | signed in | Check the Lichess account exists, then save it |
 | `connections.connectChesscom` | signed in | Check the Chess.com account exists, then save it |
@@ -84,8 +87,12 @@ All procedures are under `/trpc`. Inputs are validated with the zod schemas in `
   | Any request | 300 / min per IP |
   | Link chess account | 10 / 15 min per user |
   | Batched calls | 10 per request |
+  | Login, change password / username, delete account, verify email, reset password | 10 tries / 15 min per IP + account |
+  | Sign-up | 5 / hour per IP |
+  | Emailed codes | 1 / min and 5 / hour per address + purpose; 10 / hour per IP |
 
-- **Errors:** in production, internal errors return a generic message and no stack trace; validation errors return the first readable message.
+- **Email codes:** 6 digits, valid 15 minutes, single use, dead after 5 wrong tries. Only a SHA-256 hash is stored. Sending a new code kills the previous one. Accounts from before email codes count as verified.
+- **Errors:** in production, unexpected errors return a generic message and no stack trace; validation errors return the first readable message.
 - **Requests:** 64 KB body limit, CORS allow-list, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`.
 - **Upstream calls:** chess usernames limited to `[A-Za-z0-9_-]`, URL-encoded, 8 s timeout.
 - **Network:** reachable only over Tailscale. Traffic is HTTP inside the encrypted tunnel - add HTTPS before exposing the API any other way.
