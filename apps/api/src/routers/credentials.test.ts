@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import jwt from 'jsonwebtoken';
 import { appRouter } from './appRouter';
+import { Prisma } from '../generated/prisma/client';
 import { hashPassword, verifyPassword } from '../auth/password';
 import { userIdFromHeader } from '../auth/token';
 import { env } from '../env';
@@ -115,6 +116,50 @@ describe('register email normalisation', () => {
       await expect(asGuest.auth.register({ email, username: 'newperson', password: 'password1' }))
         .rejects.toMatchObject({ code: 'BAD_REQUEST' });
     }
+  });
+});
+
+describe('register race (two sign-ups at once)', () => {
+  // both sign-ups pass the duplicate check before either is saved, as two requests at once would
+  function racing() {
+    const s = setup();
+    s.db.prisma.user.findFirst = (async () => null) as never;
+    return s;
+  }
+
+  it('lets one of two simultaneous sign-ups for the same name win and tells the other it is taken', async () => {
+    const { db, asGuest } = setup();
+    const results = await Promise.allSettled([
+      asGuest.auth.register({ email: 'one@example.com', username: 'samename', password: 'password1' }),
+      asGuest.auth.register({ email: 'two@example.com', username: 'samename', password: 'password1' }),
+    ]);
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find(r => r.status === 'rejected')).toMatchObject({ reason: { code: 'CONFLICT', message: 'Username already taken' } });
+    expect(db.rows.filter(r => r.username === 'samename')).toHaveLength(1);
+  });
+
+  it('names the email when that is the index that clashed', async () => {
+    const { asGuest } = racing();
+    await expect(asGuest.auth.register({ email: 'h@example.com', username: 'brandnew', password: 'password1' }))
+      .rejects.toMatchObject({ code: 'CONFLICT', message: 'Email already in use' });
+    await expect(asGuest.auth.register({ email: 'fresh@example.com', username: 'harry', password: 'password1' }))
+      .rejects.toMatchObject({ code: 'CONFLICT', message: 'Username already taken' });
+  });
+
+  it('also reads the classic engine shape, where meta.target lists the fields', async () => {
+    const { db, asGuest } = setup();
+    db.prisma.user.create = (async () => {
+      throw new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: 'test', meta: { target: ['email'] } });
+    }) as never;
+    await expect(asGuest.auth.register({ email: 'new@example.com', username: 'brandnew', password: 'password1' }))
+      .rejects.toMatchObject({ code: 'CONFLICT', message: 'Email already in use' });
+  });
+
+  it('passes any other database error on instead of calling it a conflict', async () => {
+    const { db, asGuest } = setup();
+    db.prisma.user.create = (async () => { throw new Error('connection lost'); }) as never;
+    await expect(asGuest.auth.register({ email: 'new@example.com', username: 'brandnew', password: 'password1' }))
+      .rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
   });
 });
 

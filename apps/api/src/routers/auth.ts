@@ -2,6 +2,7 @@
 
 import { TRPCError } from '@trpc/server';
 import { loginInputSchema, registerInputSchema } from '@chessbox/shared';
+import { Prisma } from '../generated/prisma/client';
 import { hashPassword, verifyPassword } from '../auth/password';
 import { signToken } from '../auth/token';
 import { router, publicProcedure, protectedProcedure, enforceLimit } from '../trpc';
@@ -12,6 +13,13 @@ import { limits, loginKey } from '../security/rateLimit';
 // valid-format hash works here — the password inside doesn't matter.
 const DUMMY_HASH =
   '$argon2id$v=19$m=65536,t=3,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+// which unique index a P2002 broke. The classic engine names the fields in meta.target; through
+// @prisma/adapter-pg it comes as the index name ("User_email_key") or the field list instead
+function clashedOnEmail(err: Prisma.PrismaClientKnownRequestError) {
+  const meta = err.meta as { target?: unknown; driverAdapterError?: { cause?: { constraint?: unknown } } } | undefined;
+  return JSON.stringify(meta?.target ?? meta?.driverAdapterError?.cause?.constraint ?? null).includes('email');
+}
 
 export const authRouter = router({
   register: publicProcedure.input(registerInputSchema).mutation(async ({ input, ctx }) => {
@@ -29,9 +37,18 @@ export const authRouter = router({
 
       const passwordHash = await hashPassword(input.password);
 
-      const user = await ctx.prisma.user.create({
-        data: { email: input.email, username: input.username, passwordHash },
-      });
+      let user;
+      try {
+        user = await ctx.prisma.user.create({
+          data: { email: input.email, username: input.username, passwordHash },
+        });
+      } catch (err) {
+        // two sign-ups racing for one name / email both pass the check above; the unique index stops the second
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+          throw new TRPCError({ code: 'CONFLICT', message: clashedOnEmail(err) ? 'Email already in use' : 'Username already taken' });
+        }
+        throw err;
+      }
 
       return {
         token: signToken(user.id, user.tokenVersion),
