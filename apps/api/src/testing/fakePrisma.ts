@@ -72,6 +72,11 @@ export function fakePrisma(seed: Partial<UserRow>[] = []) {
       if (tokenVersion) row.tokenVersion += tokenVersion.increment;
       return pick(row, select);
     },
+    delete: async ({ where }: { where: Where }) => {
+      const index = rows.findIndex(r => matches(r, where));
+      if (index === -1) throw new Prisma.PrismaClientKnownRequestError('Record to delete does not exist', { code: 'P2025', clientVersion: 'test' });
+      return rows.splice(index, 1)[0];
+    },
   };
 
   return { rows, prisma: { user } as unknown as Context['prisma'] };

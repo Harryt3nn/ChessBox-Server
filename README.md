@@ -68,6 +68,7 @@ All procedures are under `/trpc`. Inputs are validated with the zod schemas in `
 | `connections.connectLichess` | signed in | Check the Lichess account exists, then save it |
 | `connections.connectChesscom` | signed in | Check the Chess.com account exists, then save it |
 | `user.me` | signed in | Same safe fields as `auth.me` |
+| `user.deleteAccount` | signed in | Re-check the password, then delete the account and everything stored with it |
 
 `GET /health` returns `{ "status": "ok" }` (200) when the database answers, or `{ "status": "error" }` (503) when it does not.
 

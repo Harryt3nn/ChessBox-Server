@@ -93,3 +93,14 @@ export const changeUsernameInputSchema = z.object({
   newUsername: usernameSchema,
 });
 export type ChangeUsernameInput = z.infer<typeof changeUsernameInputSchema>;
+
+// D62: deleting the account re-asks the password. Like the login form it only checks shape
+export const deleteAccountInputSchema = z.object({
+  password: z.string().min(1, 'Enter your password').max(128, 'Password must be at most 128 characters'),
+});
+export type DeleteAccountInput = z.infer<typeof deleteAccountInputSchema>;
+
+export const deleteAccountOutputSchema = z.object({
+  ok: z.literal(true),
+});
+export type DeleteAccountOutput = z.infer<typeof deleteAccountOutputSchema>;

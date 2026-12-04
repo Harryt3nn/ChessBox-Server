@@ -241,6 +241,71 @@ describe('user.changeUsername (D28)', () => {
   });
 });
 
+describe('user.deleteAccount (D62)', () => {
+  const bearer = (token: string) => `Bearer ${token}`;
+
+  it('deletes the account when the password is right, and the other devices are signed out', async () => {
+    const { db, asGuest, asHarry, ip } = setup();
+    const otherDevice = (await asGuest.auth.login({ username: 'harry', password: 'correct-horse' })).token;
+    db.rows.find(r => r.id === 'harry')!.lichessName = 'harry_lichess';
+
+    await expect(asHarry.user.deleteAccount({ password: 'correct-horse' })).resolves.toEqual({ ok: true });
+    expect(db.rows.some(r => r.id === 'harry')).toBe(false);
+
+    // the other device's token still decodes to the id, and auth.me answers NOT_FOUND, which the desktop treats as signed out
+    const userId = await userIdFromHeader(db.prisma, bearer(otherDevice));
+    expect(userId).toBe('harry');
+    const asOtherDevice = appRouter.createCaller({ prisma: db.prisma, userId, ip });
+    await expect(asOtherDevice.auth.me()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('frees the name and email, and the old login no longer works', async () => {
+    const { asGuest, asHarry } = setup();
+    await asHarry.user.deleteAccount({ password: 'correct-horse' });
+    await expect(asGuest.auth.login({ username: 'harry', password: 'correct-horse' })).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid credentials' });
+    await expect(asGuest.auth.register({ email: 'h@example.com', username: 'harry', password: 'password1' })).resolves.toMatchObject({ user: { username: 'harry' } });
+  });
+
+  it('refuses a wrong password and keeps the account', async () => {
+    const { db, asHarry } = setup();
+    await expect(asHarry.user.deleteAccount({ password: 'nope-nope' }))
+      .rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Current password is incorrect' });
+    expect(db.rows.some(r => r.id === 'harry')).toBe(true);
+  });
+
+  it('shares the login limit, so it is no faster for guessing than the login screen', async () => {
+    const { db, asGuest, asHarry } = setup();
+    await failLogins(asGuest, 10);
+    await expect(asHarry.user.deleteAccount({ password: 'correct-horse' })).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    expect(db.rows.some(r => r.id === 'harry')).toBe(true);
+  });
+
+  it('checks only the shape of the password: empty or over 128 chars is refused, 128 is checked', async () => {
+    const { db, asHarry } = setup();
+    await expect(asHarry.user.deleteAccount({ password: '' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(asHarry.user.deleteAccount({ password: 'p'.repeat(129) })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(asHarry.user.deleteAccount({ password: 'p'.repeat(128) })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(db.rows.some(r => r.id === 'harry')).toBe(true);
+  });
+
+  it('needs a signed-in user, and a second delete from a stale token is NOT_FOUND', async () => {
+    const { asGuest, asHarry } = setup();
+    await expect(asGuest.user.deleteAccount({ password: 'correct-horse' })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await asHarry.user.deleteAccount({ password: 'correct-horse' });
+    await expect(asHarry.user.deleteAccount({ password: 'correct-horse' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('answers NOT_FOUND if another device deleted the account between the password check and the delete', async () => {
+    const { db, asHarry } = setup();
+    const realDelete = db.prisma.user.delete;
+    db.prisma.user.delete = (async (args: { where: { id: string } }) => {
+      await realDelete(args as never); // the other device wins
+      return realDelete(args as never);
+    }) as never;
+    await expect(asHarry.user.deleteAccount({ password: 'correct-horse' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+});
+
 describe('token version (D43)', () => {
   const bearer = (token: string) => `Bearer ${token}`;
   const loginToken = async (caller: ReturnType<typeof setup>['asGuest']) =>
