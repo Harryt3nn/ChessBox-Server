@@ -6,6 +6,10 @@ vi.stubEnv('NODE_ENV', 'production');
 const { buildApp } = await import('../app');
 
 const app = await buildApp({ logger: false });
+const { appRouter } = await import('../routers/appRouter');
+const { TRPCError, getErrorShape } = await import('@trpc/server');
+const format = (error: InstanceType<typeof TRPCError>) =>
+  getErrorShape({ config: appRouter._def._config, error, type: 'mutation', path: 'x', input: undefined, ctx: undefined });
 afterAll(() => app.close());
 
 describe('errors in production', () => {
@@ -24,5 +28,17 @@ describe('errors in production', () => {
     expect(error.message).toBe('Something went wrong. Please try again.');
     expect(error.data.stack).toBeUndefined();
     expect(res.body).not.toMatch(/prisma|ECONNREFUSED|\.ts\b|node_modules/i);
+  });
+
+  it('hides a plain thrown Error too, even one with no database in it', () => {
+    const shape = format(new TRPCError({ code: 'INTERNAL_SERVER_ERROR', cause: new Error('secret internals') }));
+    expect(shape.message).toBe('Something went wrong. Please try again.');
+  });
+
+  // e.g. "Couldn't send the email. Try again in a minute." from the email codes
+  it('keeps the message of an error thrown on purpose, still without a stack trace', () => {
+    const shape = format(new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: "Couldn't send the email. Try again in a minute." }));
+    expect(shape.message).toBe("Couldn't send the email. Try again in a minute.");
+    expect(shape.data.stack).toBeUndefined();
   });
 });
