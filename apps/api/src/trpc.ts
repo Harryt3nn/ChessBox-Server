@@ -10,7 +10,7 @@ import { userIdFromHeader } from './auth/token';
 import type { RateLimiter } from './security/rateLimit';
 
 const adapter = new PrismaPg({ connectionString: env.databaseUrl });
-const prisma = new PrismaClient({ adapter });
+export const prisma = new PrismaClient({ adapter });
 
 export type Context = Awaited<ReturnType<typeof createContext>>;
 

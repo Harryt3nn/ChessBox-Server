@@ -5,11 +5,12 @@ import cors from '@fastify/cors';
 import { fastifyTRPCPlugin } from '@trpc/server/adapters/fastify';
 import { env } from './env';
 import { appRouter } from './routers/appRouter';
-import { createContext } from './trpc';
+import { createContext, prisma as defaultPrisma } from './trpc';
 import { limits } from './security/rateLimit';
 
 // the whole HTTP app without listen(), so tests can drive it with inject()
-export async function buildApp({ logger }: { logger: boolean }) {
+// `prisma` is only swapped out by tests, so /health can be checked without a database
+export async function buildApp({ logger, prisma = defaultPrisma }: { logger: boolean; prisma?: Pick<typeof defaultPrisma, '$queryRaw'> }) {
   const fastify = Fastify({
     logger,
     // tRPC payloads here are tiny -- reject anything large before it is parsed
@@ -39,7 +40,15 @@ export async function buildApp({ logger }: { logger: boolean }) {
     reply.header('Cache-Control', 'no-store');
   });
 
-  fastify.get('/', async () => ({ ok: true }));
+  // health check for monitoring: up only if the database answers too
+  fastify.get('/health', async (_req, reply) => {
+    try {
+      await prisma.$queryRaw`SELECT 1`;
+      return { status: 'ok' };
+    } catch {
+      return reply.code(503).send({ status: 'error' });
+    }
+  });
 
   fastify.register(fastifyTRPCPlugin, {
     prefix: '/trpc',

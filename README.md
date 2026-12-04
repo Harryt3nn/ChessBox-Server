@@ -69,7 +69,7 @@ All procedures are under `/trpc`. Inputs are validated with the zod schemas in `
 | `connections.connectChesscom` | signed in | Check the Chess.com account exists, then save it |
 | `user.me` | signed in | Same safe fields as `auth.me` |
 
-`GET /` returns `{ "ok": true }` as a health check.
+`GET /health` returns `{ "status": "ok" }` (200) when the database answers, or `{ "status": "error" }` (503) when it does not.
 
 ## Security
 
