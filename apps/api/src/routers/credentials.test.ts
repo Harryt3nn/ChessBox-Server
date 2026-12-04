@@ -70,6 +70,30 @@ describe('register rate limit (D26)', () => {
   });
 });
 
+describe('register email normalisation', () => {
+  it('stores the email trimmed and lowercased', async () => {
+    const { db, asGuest } = setup();
+    const res = await asGuest.auth.register({ email: '  New.Person@Example.COM ', username: 'newperson', password: 'password1' });
+    expect(res.user.email).toBe('new.person@example.com');
+    expect(db.rows.find(r => r.username === 'newperson')!.email).toBe('new.person@example.com');
+  });
+
+  it('treats a differently-cased copy of a taken email as taken', async () => {
+    const { db, asGuest } = setup();
+    await expect(asGuest.auth.register({ email: ' H@EXAMPLE.com', username: 'harry2', password: 'password1' }))
+      .rejects.toMatchObject({ code: 'CONFLICT', message: 'Email already in use' });
+    expect(db.rows.some(r => r.username === 'harry2')).toBe(false);
+  });
+
+  it('still refuses something that is not an email once trimmed', async () => {
+    const { asGuest } = setup();
+    for (const email of ['   ', ' not-an-email ', 'two words@example.com']) {
+      await expect(asGuest.auth.register({ email, username: 'newperson', password: 'password1' }))
+        .rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+  });
+});
+
 describe('user.changePassword (D28)', () => {
   it('stores a new hash when the current password is right', async () => {
     const { db, asHarry } = setup();

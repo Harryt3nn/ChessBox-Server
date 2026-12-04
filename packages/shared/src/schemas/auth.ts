@@ -44,7 +44,8 @@ export const loginOutputSchema = z.object({
 });
 export type LoginOutput = z.infer<typeof loginOutputSchema>;
 
-export const emailSchema = z.string().email();
+// trimmed and lowercased before the format check, so the duplicate check on register is case-insensitive
+export const emailSchema = z.string().trim().toLowerCase().pipe(z.email());
 
 export const registerInputSchema = z.object({
   email: emailSchema,
