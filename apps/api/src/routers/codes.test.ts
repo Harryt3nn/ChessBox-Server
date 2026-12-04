@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { appRouter } from './appRouter';
 import { fakePrisma } from '../testing/fakePrisma';
 import { userIdFromHeader } from '../auth/token';
+import { hashPassword, verifyPassword } from '../auth/password';
 import { lastCodeFor, mailerControl, outbox } from '../testing/outbox';
 
 // R7: emailed codes. The limiters are module-wide, so every test uses its own IP and addresses
@@ -228,5 +229,84 @@ describe('sign-up with an emailed code (register, login, verifyEmail)', () => {
     for (const code of ['12345', '1234567', 'abcdef', '']) {
       await expect(asGuest.auth.verifyEmail({ email: `nobody${i}@example.com`, code })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     }
+  });
+});
+
+describe('auth.resetPassword', () => {
+  async function withPassword() {
+    const s = setup();
+    for (const row of s.db.rows) row.passwordHash = await hashPassword('old-password');
+    return s;
+  }
+  const hashOf = (s: ReturnType<typeof setup>, id: string) => s.db.rows.find(r => r.id === id)!.passwordHash;
+
+  it('sets the new password and signs every device out', async () => {
+    const s = await withPassword();
+    const { token: before } = await s.asGuest.auth.login({ username: `ver${s.i}`, password: 'old-password' });
+    await s.asGuest.auth.sendCode({ email: s.verified, purpose: 'reset' });
+    await expect(s.asGuest.auth.resetPassword({ email: s.verified, code: lastCodeFor(s.verified)!, newPassword: 'new-password' })).resolves.toEqual({ ok: true });
+
+    expect(await verifyPassword('new-password', hashOf(s, 'verified'))).toBe(true);
+    expect(await userIdFromHeader(s.db.prisma, `Bearer ${before}`)).toBeNull();
+    await expect(s.asGuest.auth.login({ username: `ver${s.i}`, password: 'old-password' })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(s.asGuest.auth.login({ username: `ver${s.i}`, password: 'new-password' })).resolves.toMatchObject({ user: { id: 'verified' } });
+  });
+
+  it('marks an unverified account verified, since the code proved the address', async () => {
+    const s = await withPassword();
+    await s.asGuest.auth.sendCode({ email: s.unverified, purpose: 'reset' });
+    await s.asGuest.auth.resetPassword({ email: s.unverified, code: lastCodeFor(s.unverified)!, newPassword: 'new-password' });
+    expect(s.db.rows.find(r => r.id === 'unverified')!.emailVerifiedAt).toBeInstanceOf(Date);
+    await expect(s.asGuest.auth.login({ username: `unv${s.i}`, password: 'new-password' })).resolves.toMatchObject({ user: { id: 'unverified' } });
+  });
+
+  it('refuses a wrong code, a verify code, a used code and an unknown address alike, leaving the password alone', async () => {
+    const s = await withPassword();
+    const before = hashOf(s, 'unverified');
+    await s.asGuest.auth.sendCode({ email: s.unverified, purpose: 'verify' });
+    const verifyCode = lastCodeFor(s.unverified)!;
+    await s.asGuest.auth.sendCode({ email: s.unverified, purpose: 'reset' });
+    const resetCode = lastCodeFor(s.unverified)!;
+    const attempts = [
+      { email: s.unverified, code: resetCode === '000000' ? '000001' : '000000' },
+      ...(verifyCode !== resetCode ? [{ email: s.unverified, code: verifyCode }] : []),
+      { email: `nobody${s.i}@example.com`, code: resetCode },
+    ];
+    for (const a of attempts) {
+      await expect(s.asGuest.auth.resetPassword({ ...a, newPassword: 'new-password' }))
+        .rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'That code is wrong or has expired.' });
+    }
+    expect(hashOf(s, 'unverified')).toBe(before);
+
+    await s.asGuest.auth.resetPassword({ email: s.unverified, code: resetCode, newPassword: 'new-password' });
+    await expect(s.asGuest.auth.resetPassword({ email: s.unverified, code: resetCode, newPassword: 'other-password' }))
+      .rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'That code is wrong or has expired.' });
+  });
+
+  it('holds the new password to the sign-up rules, before the code is tried', async () => {
+    const s = await withPassword();
+    await s.asGuest.auth.sendCode({ email: s.verified, purpose: 'reset' });
+    const code = lastCodeFor(s.verified)!;
+    await expect(s.asGuest.auth.resetPassword({ email: s.verified, code, newPassword: 'short' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(s.asGuest.auth.resetPassword({ email: s.verified, code, newPassword: 'p'.repeat(65) })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(s.db.codes[0].tries).toBe(0);
+    await expect(s.asGuest.auth.resetPassword({ email: s.verified, code, newPassword: 'p'.repeat(64) })).resolves.toEqual({ ok: true });
+  });
+
+  it('refuses a reset code after 15 minutes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const s = await withPassword();
+    await s.asGuest.auth.sendCode({ email: s.verified, purpose: 'reset' });
+    vi.setSystemTime(Date.now() + 15 * 60_000 + 1000);
+    await expect(s.asGuest.auth.resetPassword({ email: s.verified, code: lastCodeFor(s.verified)!, newPassword: 'new-password' }))
+      .rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('shares the login limit per IP + address', async () => {
+    const s = await withPassword();
+    for (let k = 0; k < 10; k++) {
+      await expect(s.asGuest.auth.resetPassword({ email: s.verified, code: '000000', newPassword: 'new-password' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    await expect(s.asGuest.auth.resetPassword({ email: s.verified, code: '000000', newPassword: 'new-password' })).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
   });
 });

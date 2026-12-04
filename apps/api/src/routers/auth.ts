@@ -3,7 +3,7 @@
 import { TRPCError } from '@trpc/server';
 import {
   loginInputSchema, registerInputSchema, registerOutputSchema, sendCodeInputSchema, sendCodeOutputSchema,
-  verifyEmailInputSchema, verifyEmailOutputSchema,
+  verifyEmailInputSchema, verifyEmailOutputSchema, resetPasswordInputSchema, resetPasswordOutputSchema,
 } from '@chessbox/shared';
 import { Prisma } from '../generated/prisma/client';
 import { hashPassword, verifyPassword } from '../auth/password';
@@ -124,6 +124,26 @@ export const authRouter = router({
       token: signToken(user.id, user.tokenVersion),
       user: { id: user.id, username: user.username },
     };
+  }),
+
+  // R7: forgot password. A right 'reset' code sets the new password and signs every device out (D43);
+  // it also proves the address, so an unverified account counts as verified from here
+  resetPassword: publicProcedure.input(resetPasswordInputSchema).output(resetPasswordOutputSchema).mutation(async ({ input, ctx }) => {
+    enforceLimit(limits.login, loginKey(ctx.ip, input.email));
+    const user = await ctx.prisma.user.findUnique({ where: { email: input.email } });
+    if (!user || !(await consumeCode(ctx.prisma, user.id, 'reset', input.code))) {
+      throw new TRPCError({ code: 'BAD_REQUEST', message: CODE_REJECTED });
+    }
+
+    await ctx.prisma.user.update({
+      where: { id: user.id },
+      data: {
+        passwordHash: await hashPassword(input.newPassword),
+        tokenVersion: { increment: 1 },
+        emailVerifiedAt: user.emailVerifiedAt ?? new Date(),
+      },
+    });
+    return { ok: true as const };
   }),
 
    me: protectedProcedure

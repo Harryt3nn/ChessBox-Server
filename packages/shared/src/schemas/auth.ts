@@ -129,3 +129,16 @@ export type VerifyEmailInput = z.infer<typeof verifyEmailInputSchema>;
 // a right code signs in, so this is what login returns
 export const verifyEmailOutputSchema = loginOutputSchema;
 export type VerifyEmailOutput = z.infer<typeof verifyEmailOutputSchema>;
+
+// forgot password: the emailed 'reset' code stands in for the old password; the new one meets the sign-up rules
+export const resetPasswordInputSchema = z.object({
+  email: emailSchema,
+  code: codeSchema,
+  newPassword: passwordSchema,
+});
+export type ResetPasswordInput = z.infer<typeof resetPasswordInputSchema>;
+
+export const resetPasswordOutputSchema = z.object({
+  ok: z.literal(true),
+});
+export type ResetPasswordOutput = z.infer<typeof resetPasswordOutputSchema>;
