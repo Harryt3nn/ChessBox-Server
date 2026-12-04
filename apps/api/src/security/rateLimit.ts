@@ -34,6 +34,18 @@ export class RateLimiter {
     return current.count > this.max ? current.resetAt - now : 0;
   }
 
+  /** how many ms until a hit for `key` would be allowed, without recording one; 0 if it would be */
+  retryIn(key: string, now = Date.now()): number {
+    const current = this.windows.get(key);
+    return current && current.resetAt > now && current.count >= this.max ? current.resetAt - now : 0;
+  }
+
+  /** takes back the last hit for `key`, for an action that failed through no fault of the caller */
+  undo(key: string) {
+    const current = this.windows.get(key);
+    if (current && current.count > 0) current.count--;
+  }
+
   reset(key: string) {
     this.windows.delete(key);
   }
@@ -56,6 +68,12 @@ export const limits = {
   // D26 (TUNE): password tries per IP + username, cleared on success so typos never lock you out
   login: new RateLimiter(10, 15 * MINUTE),
   register: new RateLimiter(5, 60 * MINUTE), // per IP
+
+  // R7 / D67 (TUNE): emailed codes, per address + purpose, whether or not the address has an account.
+  // Resend's free plan sends ~100 a day, so these protect everyone else's sign-ups too
+  codeCooldown: new RateLimiter(1, MINUTE),
+  codeHourly: new RateLimiter(5, 60 * MINUTE),
+  codeRequests: new RateLimiter(10, 60 * MINUTE), // per IP, across all addresses
 };
 
 // per IP + username, so guessing one account from one machine is stopped without

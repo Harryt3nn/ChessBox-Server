@@ -1,10 +1,11 @@
 /*apps/api/src/routers/auth.ts*/
 
 import { TRPCError } from '@trpc/server';
-import { loginInputSchema, registerInputSchema } from '@chessbox/shared';
+import { loginInputSchema, registerInputSchema, sendCodeInputSchema, sendCodeOutputSchema } from '@chessbox/shared';
 import { Prisma } from '../generated/prisma/client';
 import { hashPassword, verifyPassword } from '../auth/password';
 import { signToken } from '../auth/token';
+import { claimCodeSlot, issueCode } from '../auth/codes';
 import { router, publicProcedure, protectedProcedure, enforceLimit } from '../trpc';
 import { limits, loginKey } from '../security/rateLimit';
 
@@ -82,6 +83,19 @@ export const authRouter = router({
         user: { id: user.id, username: user.username },
       };
     }),
+
+  // R7: 'verify' only reaches an existing unverified account, 'reset' any existing account. Every other
+  // address gets the same answer (and the same cooldown) with no email, so this never shows who has an account
+  sendCode: publicProcedure.input(sendCodeInputSchema).output(sendCodeOutputSchema).mutation(async ({ input, ctx }) => {
+    enforceLimit(limits.codeRequests, ctx.ip);
+    const release = claimCodeSlot(input.email, input.purpose);
+
+    const user = await ctx.prisma.user.findUnique({ where: { email: input.email } });
+    if (user && (input.purpose === 'reset' || !user.emailVerifiedAt)) {
+      await issueCode(ctx.prisma, user, input.purpose, release);
+    }
+    return { ok: true as const };
+  }),
 
    me: protectedProcedure
     .query(async ({ ctx }) => {

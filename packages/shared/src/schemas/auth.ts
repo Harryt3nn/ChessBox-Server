@@ -104,3 +104,21 @@ export const deleteAccountOutputSchema = z.object({
   ok: z.literal(true),
 });
 export type DeleteAccountOutput = z.infer<typeof deleteAccountOutputSchema>;
+
+// R7: emailed 6-digit codes, to verify an address after sign-up or to reset a forgotten password
+export const codePurposeSchema = z.enum(['verify', 'reset']);
+export type CodePurpose = z.infer<typeof codePurposeSchema>;
+
+export const codeSchema = z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code from the email');
+
+export const sendCodeInputSchema = z.object({
+  email: emailSchema,
+  purpose: codePurposeSchema,
+});
+export type SendCodeInput = z.infer<typeof sendCodeInputSchema>;
+
+// the same answer whether or not the address has an account, so nobody can find out which do
+export const sendCodeOutputSchema = z.object({
+  ok: z.literal(true),
+});
+export type SendCodeOutput = z.infer<typeof sendCodeOutputSchema>;
