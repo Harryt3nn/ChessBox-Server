@@ -59,9 +59,9 @@ describe('§1: production base URL', () => {
     expect(compose).not.toMatch(/3001:3001/);
   });
 
-  it('serves HTTPS through a reverse proxy on 443', () => {
-    expect(compose).toMatch(/caddy:/);
-    expect(compose).toMatch(/"443:443"/);
+  it('serves HTTPS through a Cloudflare Tunnel, with no ports published on the host', () => {
+    expect(compose).toMatch(/cloudflared:/);
+    expect(compose).not.toMatch(/^\s*ports:/m);
   });
 });
 

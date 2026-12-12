@@ -31,7 +31,7 @@ export const env = {
     .map(o => o.trim())
     .filter(Boolean),
 
-  // set when the API sits behind exactly one reverse proxy (Caddy in docker-compose), so req.ip is
+  // set when the API sits behind exactly one reverse proxy (cloudflared in docker-compose), so req.ip is
   // the client's address from X-Forwarded-For rather than the proxy's. Off by default: without a
   // proxy in front, trusting that header would let anyone reset their per-IP rate limits.
   trustProxy: process.env.TRUST_PROXY === 'true',

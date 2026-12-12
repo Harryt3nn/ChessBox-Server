@@ -12,11 +12,28 @@ describe('JWT_SECRET in production', () => {
   });
 });
 
-describe('Caddy', () => {
-  const caddyfile = readFileSync(new URL('../../../../Caddyfile', import.meta.url), 'utf8');
+// D73: Cloudflare Tunnel replaced Caddy, so the host publishes no ports at all
+describe('docker-compose', () => {
+  const compose = readFileSync(new URL('../../../../docker-compose.yml', import.meta.url), 'utf8');
+  const services = ['postgres', 'migrate', 'api', 'cloudflared'];
+  const block = (name: string) => compose.match(new RegExp(`^  ${name}:\\r?\\n((?:    .*\\r?\\n|\\r?\\n)*)`, 'm'))?.[1] ?? '';
 
-  it('sends HSTS and hides the Server header', () => {
-    expect(caddyfile).toMatch(/Strict-Transport-Security/);
-    expect(caddyfile).toMatch(/-Server/);
+  it('runs a pinned cloudflared that needs TUNNEL_TOKEN, and no Caddy', () => {
+    expect(block('cloudflared')).toMatch(/image: cloudflare\/cloudflared:\d{4}\.\d+\.\d+\r?$/m);
+    expect(block('cloudflared')).toMatch(/TUNNEL_TOKEN: \$\{TUNNEL_TOKEN:\?/);
+    expect(compose).not.toMatch(/caddy|DOMAIN/i);
+  });
+
+  it('publishes no ports on the host', () => {
+    expect(compose).not.toMatch(/^\s*ports:/m);
+  });
+
+  it('sends every service\'s logs to journald', () => {
+    expect(compose).toMatch(/&logging\r?\n\s+driver: journald/);
+    for (const name of services) expect(block(name), name).toMatch(/logging: \*logging/);
+  });
+
+  it('allows the packaged app and the dev server by default', () => {
+    expect(block('api')).toMatch(/CORS_ORIGINS: \$\{CORS_ORIGINS:-null,http:\/\/localhost:3000\}/);
   });
 });
