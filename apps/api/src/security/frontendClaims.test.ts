@@ -148,7 +148,7 @@ describe('§5: shared schema changes', () => {
   it('trims and lowercases emails on register', async () => {
     const { asGuest } = setup();
     const out = await asGuest.auth.register({ email: '  New@Example.COM ', username: 'newbie', password: 'password1' });
-    expect(out.user.email).toBe('new@example.com');
+    expect(out.email).toBe('new@example.com');
   });
 
   it('treats A@x.com and a@x.com as the same account', async () => {
@@ -157,17 +157,24 @@ describe('§5: shared schema changes', () => {
       .rejects.toMatchObject({ code: 'CONFLICT', message: 'Email already in use' });
   });
 
-  it('login applies the sign-up rules: a too-short password is BAD_REQUEST', async () => {
+  // login only checks the shape (see loginInputSchema), so tightening sign-up rules can't lock anyone out
+  it('login with a password that breaks sign-up rules is just wrong credentials', async () => {
     const { asGuest } = setup();
     await expect(asGuest.auth.login({ username: 'harry', password: 'abc' }))
-      .rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      .rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 
-  it('login refuses usernames that break sign-up rules', async () => {
+  it('login with a username that breaks sign-up rules is just wrong credentials', async () => {
     const { asGuest } = setup();
     for (const bad of ['a.', 'ab', 'a'.repeat(21)]) {
-      await expect(asGuest.auth.login({ username: bad, password: 'whatever1' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(asGuest.auth.login({ username: bad, password: 'whatever1' })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     }
+  });
+
+  it('login still refuses empty or oversized input before hashing', async () => {
+    const { asGuest } = setup();
+    await expect(asGuest.auth.login({ username: '', password: 'whatever1' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(asGuest.auth.login({ username: 'harry', password: 'p'.repeat(129) })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
   it('connect usernames must match [A-Za-z0-9_-] and be at most 50 chars', async () => {
@@ -191,7 +198,9 @@ describe('Behaviour table', () => {
     const results = await Promise.allSettled([signUp(), signUp()]);
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
     const failure = results.find(r => r.status === 'rejected') as PromiseRejectedResult;
-    expect(failure.reason).toMatchObject({ code: 'CONFLICT', message: 'Email already in use' });
+    // both the email and the username clash here; either index may be the one that stops it
+    expect(failure.reason).toMatchObject({ code: 'CONFLICT' });
+    expect(['Email already in use', 'Username already taken']).toContain(failure.reason.message);
   });
 
   it('a missing provider account is NOT_FOUND', async () => {
@@ -217,17 +226,11 @@ describe('Behaviour table', () => {
     expect(Date.now() - started).toBeLessThan(8_500);
   });
 
-  it('GET / still answers { ok: true } (no database check)', async () => {
-    const res = await app.inject({ method: 'GET', url: '/', remoteAddress: freshIp() });
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ ok: true });
-  });
-
-  it('GET /health answers 503 { status: "unavailable" } when the database is down', async () => {
+  it('GET /health answers 503 { status: "error" } when the database is down', async () => {
     // the test database points at nothing, so this is the 503 case
     const res = await app.inject({ method: 'GET', url: '/health', remoteAddress: freshIp() });
     expect(res.statusCode).toBe(503);
-    expect(res.json()).toEqual({ status: 'unavailable' });
+    expect(res.json()).toEqual({ status: 'error' });
   });
 
   it('compose healthcheck uses /health', () => {

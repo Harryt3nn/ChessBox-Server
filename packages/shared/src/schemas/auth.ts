@@ -28,9 +28,11 @@ export const usernameSchema = z
   .min(8, 'Password must be at least 8 characters')
   .max(64, 'Password must be at most 64 characters');
 
+  // login only checks the shape: the real check is against the database, and holding it to the
+  // sign-up rules would lock out existing accounts if those rules are ever tightened
   export const loginInputSchema = z.object({
-  username: usernameSchema,
-  password: passwordSchema,
+  username: z.string().min(1, 'Username is required').max(64),
+  password: z.string().min(1, 'Password is required').max(128),
 });
 export type LoginInput = z.infer<typeof loginInputSchema>;
 
@@ -44,7 +46,7 @@ export const loginOutputSchema = z.object({
 });
 export type LoginOutput = z.infer<typeof loginOutputSchema>;
 
-// trimmed and lowercased before validation, so "A@x.com" and "a@x.com" cannot become two accounts
+// trimmed and lowercased before the format check, so the duplicate check on register is case-insensitive
 export const emailSchema = z.string().trim().toLowerCase().pipe(z.email());
 
 export const registerInputSchema = z.object({
@@ -56,13 +58,10 @@ export const registerInputSchema = z.object({
 
 export type RegisterInput = z.infer<typeof registerInputSchema>;
 
+// R7: sign-up no longer signs in; the emailed code does (auth.verifyEmail)
 export const registerOutputSchema = z.object({
-  user: z.object({
-    id: z.string(),
-    username: z.string(),
-    email: z.string(),
-  }),
-  token: z.string(),
+  needsVerification: z.literal(true),
+  email: z.string(),
 });
 export type RegisterOutput = z.infer<typeof registerOutputSchema>;
 
@@ -91,3 +90,55 @@ export const changeUsernameInputSchema = z.object({
   newUsername: usernameSchema,
 });
 export type ChangeUsernameInput = z.infer<typeof changeUsernameInputSchema>;
+
+// D62: deleting the account re-asks the password. Like the login form it only checks shape
+export const deleteAccountInputSchema = z.object({
+  password: z.string().min(1, 'Enter your password').max(128, 'Password must be at most 128 characters'),
+});
+export type DeleteAccountInput = z.infer<typeof deleteAccountInputSchema>;
+
+export const deleteAccountOutputSchema = z.object({
+  ok: z.literal(true),
+});
+export type DeleteAccountOutput = z.infer<typeof deleteAccountOutputSchema>;
+
+// R7: emailed 6-digit codes, to verify an address after sign-up or to reset a forgotten password
+export const codePurposeSchema = z.enum(['verify', 'reset']);
+export type CodePurpose = z.infer<typeof codePurposeSchema>;
+
+export const codeSchema = z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code from the email');
+
+export const sendCodeInputSchema = z.object({
+  email: emailSchema,
+  purpose: codePurposeSchema,
+});
+export type SendCodeInput = z.infer<typeof sendCodeInputSchema>;
+
+// the same answer whether or not the address has an account, so nobody can find out which do
+export const sendCodeOutputSchema = z.object({
+  ok: z.literal(true),
+});
+export type SendCodeOutput = z.infer<typeof sendCodeOutputSchema>;
+
+export const verifyEmailInputSchema = z.object({
+  email: emailSchema,
+  code: codeSchema,
+});
+export type VerifyEmailInput = z.infer<typeof verifyEmailInputSchema>;
+
+// a right code signs in, so this is what login returns
+export const verifyEmailOutputSchema = loginOutputSchema;
+export type VerifyEmailOutput = z.infer<typeof verifyEmailOutputSchema>;
+
+// forgot password: the emailed 'reset' code stands in for the old password; the new one meets the sign-up rules
+export const resetPasswordInputSchema = z.object({
+  email: emailSchema,
+  code: codeSchema,
+  newPassword: passwordSchema,
+});
+export type ResetPasswordInput = z.infer<typeof resetPasswordInputSchema>;
+
+export const resetPasswordOutputSchema = z.object({
+  ok: z.literal(true),
+});
+export type ResetPasswordOutput = z.infer<typeof resetPasswordOutputSchema>;

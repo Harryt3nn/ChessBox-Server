@@ -33,12 +33,13 @@ For production, copy the root `.env.example` to `.env` in the repo root (compose
 |---|---|---|
 | `POSTGRES_PASSWORD` | compose | Password for the Postgres container |
 | `JWT_SECRET` | yes | Signs session tokens. Use a long random value, e.g. `openssl rand -base64 48`. Changing it signs everyone out |
+| `RESEND_API_KEY` | yes | Resend API key, used to email sign-up and password reset codes |
 | `CORS_ORIGINS` | no | Comma-separated allowed browser origins. Default `http://localhost:3000,null` (Electron dev server and the packaged `file://` app); compose defaults it to `null` |
 | `DOMAIN` | compose | Public hostname Caddy serves the API on and gets a Let's Encrypt certificate for |
 | `TRUST_PROXY` | no | `true` makes the API trust one proxy hop's `X-Forwarded-For` for the client IP. Compose sets it, since Caddy sits in front. Leave it unset otherwise, or clients could fake their IP to dodge rate limits |
 | `DATABASE_URL` | dev only | Only for `npm run dev` outside Docker; Compose builds its own |
 
-The API refuses to start if `JWT_SECRET` or `DATABASE_URL` is missing, or if `JWT_SECRET` is shorter than 32 characters in production.
+The API refuses to start if `JWT_SECRET`, `DATABASE_URL` or `RESEND_API_KEY` is missing, or if `JWT_SECRET` is shorter than 32 characters in production.
 
 ## Running
 
@@ -67,16 +68,20 @@ All procedures are under `/trpc`. Inputs are validated with the zod schemas in `
 
 | Procedure | Access | Description |
 |---|---|---|
-| `auth.register` | public | Create account, return a session token |
-| `auth.login` | public | Sign in with `username` and `password` |
+| `auth.register` | public | Create an unverified account and email it a code. Returns `{ needsVerification, email }`, no token |
+| `auth.verifyEmail` | public | Check the emailed code, mark the address verified and sign in (same output as `auth.login`) |
+| `auth.sendCode` | public | Email a new code: `verify` for an unverified account, `reset` for any account. Same answer for addresses with no account |
+| `auth.resetPassword` | public | Set a new password with a `reset` code; signs every device out |
+| `auth.login` | public | Sign in with `username` and `password`. An unverified account gets `FORBIDDEN` once the password is right |
 | `auth.me` | signed in | Current user. Never includes the password hash |
 | `connections.connectLichess` | signed in | Check the Lichess account exists, then save it |
 | `connections.connectChesscom` | signed in | Check the Chess.com account exists, then save it |
 | `user.me` | signed in | Same safe fields as `auth.me` |
 | `user.changePassword` | signed in | Re-asks the current password; signs out every other device and returns a fresh token |
 | `user.changeUsername` | signed in | Re-asks the current password |
+| `user.deleteAccount` | signed in | Re-check the password, then delete the account and everything stored with it |
 
-`GET /health` returns `200 {"status":"ok"}` when the database answers and `503 {"status":"unavailable"}` when it doesn't (2 s cap). The compose healthcheck uses it. `GET /` returns `{ "ok": true }` without touching the database.
+`GET /health` returns `200 {"status":"ok"}` when the database answers and `503 {"status":"error"}` when it doesn't (2 s cap). The compose healthcheck uses it.
 
 ## Security
 
@@ -93,8 +98,12 @@ All procedures are under `/trpc`. Inputs are validated with the zod schemas in `
   | Register | 5 / hour per IP |
   | Link chess account | 10 / 15 min per user |
   | Batched calls | 10 per request |
+  | Login, change password / username, delete account, verify email, reset password | 10 tries / 15 min per IP + account |
+  | Sign-up | 5 / hour per IP |
+  | Emailed codes | 1 / min and 5 / hour per address + purpose; 10 / hour per IP |
 
-- **Errors:** in production, internal errors return a generic message and no stack trace; validation errors return the first readable message.
+- **Email codes:** 6 digits, valid 15 minutes, single use, dead after 5 wrong tries. Only a SHA-256 hash is stored. Sending a new code kills the previous one. Accounts from before email codes count as verified.
+- **Errors:** in production, unexpected errors return a generic message and no stack trace; validation errors return the first readable message.
 - **Requests:** 64 KB body limit, CORS allow-list, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`.
 - **Upstream calls:** chess usernames limited to `[A-Za-z0-9_-]`, URL-encoded, 8 s timeout.
 - **Network:** Caddy terminates HTTPS (with HSTS) and is the only published service.

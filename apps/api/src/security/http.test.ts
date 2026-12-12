@@ -42,7 +42,7 @@ describe('spoofed IP headers', () => {
   it('ignores X-Forwarded-For, so a new value on every request never resets the per-IP limit', async () => {
     let first429 = 0;
     for (let i = 1; i <= 301 && !first429; i++) {
-      const res = await app.inject({ method: 'GET', url: '/', remoteAddress: '10.20.0.3', headers: { 'x-forwarded-for': `198.51.100.${i % 250}`, 'x-real-ip': `198.51.100.${i % 250}` } });
+      const res = await app.inject({ method: 'GET', url: '/health', remoteAddress: '10.20.0.3', headers: { 'x-forwarded-for': `198.51.100.${i % 250}`, 'x-real-ip': `198.51.100.${i % 250}` } });
       if (res.statusCode === 429) first429 = i;
     }
     expect(first429).toBe(301);
@@ -51,8 +51,41 @@ describe('spoofed IP headers', () => {
 
 describe('response headers', () => {
   it('marks every response uncacheable and unsniffable, with no framework banner', async () => {
-    const res = await app.inject({ method: 'GET', url: '/', remoteAddress: '10.20.0.4' });
+    const res = await app.inject({ method: 'GET', url: '/health', remoteAddress: '10.20.0.4' });
     expect(res.headers).toMatchObject({ 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
     expect(res.headers['x-powered-by']).toBeUndefined();
+  });
+});
+
+describe('GET /health', () => {
+  const get = (target: typeof app, url: string) => target.inject({ method: 'GET', url, remoteAddress: '10.20.0.6' });
+
+  it('answers 200 ok when the database runs SELECT 1', async () => {
+    const queries: string[] = [];
+    const healthy = await buildApp({ logger: false, prisma: { $queryRaw: (async (sql: TemplateStringsArray) => { queries.push(sql.join('')); return [{ '?column?': 1 }]; }) as never } });
+    const res = await get(healthy, '/health');
+    await healthy.close();
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ status: 'ok' });
+    expect(queries).toEqual(['SELECT 1']);
+  });
+
+  it('answers 503 error, with no details, when the database query fails', async () => {
+    const broken = await buildApp({ logger: false, prisma: { $queryRaw: (async () => { throw new Error('connect ECONNREFUSED 10.0.0.1:5432'); }) as never } });
+    const res = await get(broken, '/health');
+    await broken.close();
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toEqual({ status: 'error' });
+  });
+
+  it('answers 503 through the real client when the database is unreachable', async () => {
+    // the test DATABASE_URL points at nothing
+    const res = await get(app, '/health');
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toEqual({ status: 'error' });
+  });
+
+  it('no longer serves the old GET / route', async () => {
+    expect((await get(app, '/')).statusCode).toBe(404);
   });
 });

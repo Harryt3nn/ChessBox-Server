@@ -78,7 +78,7 @@ export const connectPlatformUsernameSchema = z
 | Register: simultaneous duplicate sign-ups | Occasionally `INTERNAL_SERVER_ERROR` | Exactly one succeeds; the other gets `CONFLICT` with `Email already in use` / `Username already taken` |
 | Connect Lichess / Chess.com | Any string; could hang if the provider was slow | Usernames must be `[A-Za-z0-9_-]`, max 50 (`BAD_REQUEST` otherwise). If the provider is unreachable or takes more than 8 s, the call fails with `BAD_GATEWAY` "Failed to reach Lichess" / "Failed to reach Chess.com" |
 | Error payloads | Included `error.data.stack` | In production, `data.stack` is gone and internal errors say "Something went wrong. Please try again." Use `error.message` and `error.data.code` |
-| Health check | `GET /` → `{ hello: 'world' }` | `GET /health` → `200 {"status":"ok"}`, or `503 {"status":"unavailable"}` when the database is down. Use this for connectivity checks. `GET /` still answers `{"ok":true}` but doesn't check the database |
+| Health check | `GET /` → `{ hello: 'world' }` | `GET /health` → `200 {"status":"ok"}`, or `503 {"status":"error"}` when the database is down. Use this for connectivity checks. `GET /` is gone (404) |
 | Changing password | (new) | `user.changePassword` signs out every other device and returns a fresh token for this one. Store it, or this device gets signed out too |
 
 ## Error codes the client may now see

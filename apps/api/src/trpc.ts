@@ -28,8 +28,9 @@ const t = initTRPC.context<Context>().create({
       return { ...shape, message: error.cause.issues[0]?.message ?? 'Invalid input' };
     }
 
-    // unexpected errors can carry database / internal details -- hide them in production
-    if (error.code === 'INTERNAL_SERVER_ERROR' && env.isProduction) {
+    // unexpected errors can carry database / internal details -- hide them in production.
+    // tRPC wraps those with the original error as `cause`; one we throw on purpose has no cause and a message meant for the user
+    if (error.code === 'INTERNAL_SERVER_ERROR' && env.isProduction && error.cause) {
       return { ...shape, message: 'Something went wrong. Please try again.' };
     }
 
