@@ -16,52 +16,55 @@ Docker Desktop wasn't running during the scan, so the image has never been built
 - [ ] Start Docker Desktop
 - [ ] From the repo root, with throwaway values:
   ```bash
-  POSTGRES_PASSWORD=test JWT_SECRET=$(openssl rand -base64 48) DOMAIN=localhost docker compose build
+  POSTGRES_PASSWORD=test JWT_SECRET=$(openssl rand -base64 48) RESEND_API_KEY=test TUNNEL_TOKEN=test docker compose build
   ```
 - [ ] Fix anything that fails before touching the server
 
 ### Server
 - [ ] A host with Docker + the compose plugin installed
-- [ ] Ports **80 and 443** open to the internet (Caddy needs 80 to get the certificate)
-- [ ] Nothing else listening on 80/443
-- [ ] SSH locked down (key-only login, no root login), plus a firewall that allows only 22, 80 and 443
+- [ ] No port forwarding on the router: the tunnel connects outbound, so nothing needs to reach the host
+- [ ] SSH locked down (key-only login, no root login), plus a firewall that allows only 22 inbound
 
-### Domain
-- [ ] Pick the API hostname (e.g. `api.yourdomain.com`)
-- [ ] DNS `A` (and `AAAA` if you have IPv6) record → the server's public IP
-- [ ] Wait for it to resolve: `nslookup api.yourdomain.com`
+### Cloudflare Tunnel
+The domain's DNS must be on Cloudflare. There is no `A` record and no certificate to manage: Cloudflare serves HTTPS.
+- [ ] Cloudflare dashboard → Zero Trust → Networks → Tunnels → **Create a tunnel** → Cloudflared → name it → choose **Docker**
+- [ ] Copy the token from the `docker run ... --token <token>` command it shows (only the token)
+- [ ] Add a **public hostname**: `api.harrytennant.dev` → service **HTTP**, URL `api:3001`
+- [ ] Optional: SSL/TLS → Edge Certificates → turn on **HSTS** (Caddy used to send it)
 
-### Config: `.env` in the repo root on the server
-Copy from `.env.example`, then:
+### Config: `apps/api/.env` on the server
+Copy from `.env.example`, then (edit it yourself with `nano`):
 - [ ] `POSTGRES_PASSWORD`: a long random string
 - [ ] `JWT_SECRET`: **at least 32 characters** (the API won't start otherwise):
   `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`
-- [ ] `DOMAIN`: the API hostname from above
-- [ ] `CORS_ORIGINS`: leave as `null` for the packaged Electron app. Add any web origin that will call the API
+- [ ] `RESEND_API_KEY`: from the Resend dashboard
+- [ ] `TUNNEL_TOKEN`: the token from above
+- [ ] `CORS_ORIGINS`: leave as `null,http://localhost:3000` (the packaged Electron app and dev builds). Add any web origin that will call the API
 - [ ] Store both secrets in a password manager. Losing `JWT_SECRET` signs everyone out, and losing `POSTGRES_PASSWORD` locks you out of the database
 - [ ] Confirm `.env` is **not** committed: `git status` should not list it
 
 ### Start it
-- [ ] `docker compose up --build -d`
-- [ ] `docker compose ps`: `postgres` and `api` show **healthy**, `migrate` shows **exited (0)**, and `caddy` is **running**
-- [ ] `docker compose logs migrate` shows the migrations applied, including `20261201120000_normalize_emails`
+- [ ] Journald keeps 30 days: `sudo nano /etc/systemd/journald.conf`, under `[Journal]` set `Storage=persistent`, `MaxRetentionSec=30day`, `MaxFileSec=1day`, then `sudo systemctl restart systemd-journald`
+- [ ] `docker compose --env-file ./apps/api/.env up --build -d`
+- [ ] `docker compose --env-file ./apps/api/.env ps`: `postgres` and `api` show **healthy**, `migrate` shows **exited (0)**, and `cloudflared` is **running**
+- [ ] The tunnel shows **Healthy** in the Cloudflare dashboard
+- [ ] `docker compose --env-file ./apps/api/.env logs migrate` shows the migrations applied, including `20261201120000_normalize_emails`
 - [ ] If the email migration skipped any rows (two accounts whose emails differ only by case), decide by hand which to keep:
   ```bash
-  docker compose exec postgres psql -U chessbox -d chessbox -c \
+  docker compose --env-file ./apps/api/.env exec postgres psql -U chessbox -d chessbox -c \
     "SELECT lower(email), count(*) FROM \"User\" GROUP BY 1 HAVING count(*) > 1;"
   ```
 
-### Smoke test from your own machine
-- [ ] `curl https://<DOMAIN>/health` → `{"status":"ok"}`
-- [ ] `curl -I https://<DOMAIN>/` shows `strict-transport-security`, and the certificate is valid (no `-k` needed)
-- [ ] `curl http://<DOMAIN>:3001/` **fails** (the API port must not be reachable)
+### Smoke test from your own machine (with Tailscale off)
+- [ ] `curl -s https://api.harrytennant.dev/health` → `{"status":"ok"}`, with a valid certificate (no `-k` needed)
+- [ ] `curl http://100.79.222.16:3001/health` **fails** (the API port is no longer published, even on Tailscale)
 - [ ] Nothing answers on 5432 from outside (Postgres must not be reachable)
-- [ ] Point the desktop app at `https://<DOMAIN>/trpc`, then register, log in, link Lichess and Chess.com, change password, and log in again
+- [ ] Point the desktop app at `https://api.harrytennant.dev/trpc`, then register, log in, link Lichess and Chess.com, change password, and log in again
 - [ ] Repeat a wrong-password login 11 times and check that the app shows the "Too many attempts" message
 
 ### Frontend
 Work through `FRONTEND_CHANGES.md` in the client repo:
-- [ ] Configurable API URL (prod = `https://<DOMAIN>/trpc`)
+- [ ] Configurable API URL (prod = `https://api.harrytennant.dev/trpc`)
 - [ ] `httpBatchLink({ maxItems: 10 })`
 - [ ] Show `TOO_MANY_REQUESTS` messages as-is, with no auto-retry
 - [ ] After `user.changePassword`, store the returned token
@@ -73,20 +76,21 @@ Work through `FRONTEND_CHANGES.md` in the client repo:
 ## 2. Should do soon after
 
 ### Backups
-Nothing backs up the database volume yet.
-- [ ] Nightly `pg_dump` to somewhere off the server, e.g. a cron job on the host:
-  ```bash
-  docker compose exec -T postgres pg_dump -U chessbox chessbox | gzip > /backups/chessbox-$(date +%F).sql.gz
+`scripts/backup-db.sh` dumps the database to `~/chessbox-backups` and keeps 7 days (README, Backups).
+- [ ] `mkdir -p ~/chessbox-backups && crontab -e`, then add:
   ```
-- [ ] Copy `/backups` off-box (another machine or cloud storage) and keep about 14 days
-- [ ] **Test a restore once** into a scratch database
+  0 3 * * * /home/harryt3nn/chessbox-server/scripts/backup-db.sh >> /home/harryt3nn/chessbox-backups/backup.log 2>&1
+  ```
+- [ ] Run the script once by hand and check a `.sql.gz` appears
+- [ ] **Test a restore once** into a scratch database (commands in the README)
+- [ ] Copy `~/chessbox-backups` off the Pi now and then (another machine or cloud storage)
 
 ### Monitoring
-- [ ] An uptime monitor on `https://<DOMAIN>/health` (e.g. UptimeRobot, free), alerting by email
-- [ ] Know how to read logs: `docker compose logs -f api`
+- [ ] An uptime monitor on `https://api.harrytennant.dev/health` (e.g. UptimeRobot, free), alerting by email
+- [ ] Know how to read logs: `journalctl -t chessbox-chessbox-server-api-1 -f` (30 days kept)
 
 ### Updates
-- [ ] Pin image versions in `docker-compose.yml` (`postgres:16` → e.g. `postgres:16.x`, `caddy:2` → e.g. `caddy:2.x.y`) so a restart can't silently upgrade them
+- [ ] Pin `postgres:16` to e.g. `postgres:16.x` in `docker-compose.yml` so a restart can't silently upgrade it (`cloudflared` is already pinned; bump it now and then)
 - [ ] Run `npm audit --omit=dev` monthly. The known, accepted advisory is `effect` (in the Prisma CLI config loader, migrate-time only, and the fix is a Prisma 6 downgrade)
 - [ ] Turn on unattended OS security updates on the host
 
@@ -113,5 +117,5 @@ Nothing backs up the database volume yet.
 ---
 
 ## Rolling back
-- Code: `git checkout <previous-commit> && docker compose up --build -d`
+- Code: `git checkout <previous-commit> && docker compose --env-file ./apps/api/.env up --build -d`
 - Database: migrations only move forward. To undo one, restore the last backup taken before the deploy (which is another reason to set up backups first)
