@@ -7,7 +7,7 @@ Procedure names, the `Authorization: Bearer <token>` scheme, token lifetime (3 d
 ## Action required
 
 ### 1. New API base URL in production
-The API is now served over HTTPS behind a reverse proxy, at the root of its own domain, with no port:
+The API is now served over HTTPS through a Cloudflare Tunnel, at the root of its own domain, with no port:
 
 ```
 dev:   http://localhost:3001/trpc         (unchanged)
@@ -20,7 +20,7 @@ Make the tRPC client URL configurable per environment. Port 3001 is no longer re
 The API only answers browsers from origins in its `CORS_ORIGINS` setting, **in development too**. The defaults:
 
 - **Development:** `http://localhost:3000` (Electron dev server) and `null` (the packaged app, which loads from `file://` and sends `Origin: null`).
-- **Production (compose):** `null` only.
+- **Production (compose):** the same two, `null,http://localhost:3000`.
 
 If the client is ever served from another origin, send the backend the exact origin (scheme + host + port). Clients that send no `Origin` header (native apps, scripts) aren't affected.
 
@@ -101,7 +101,7 @@ A pen test checked every claim in the earlier version of this document against t
 
 1. **Email case (security).** `H@Example.com` could sign up while `h@example.com` existed, giving one person two accounts. Emails are now trimmed and lowercased before validation. Migration `20261201120000_normalize_emails` lowercases existing rows (it skips any row that would collide with another account; those need a manual decision).
 2. **Simultaneous duplicate sign-ups (security/robustness).** Two sign-ups racing for the same email or username returned a raw `INTERNAL_SERVER_ERROR` from the database's unique constraint. That error is now caught and answered with the same `CONFLICT` as a normal duplicate.
-3. **`GET /health` didn't exist.** Both this document and the compose healthcheck depended on it, so Caddy would never have started. It now exists, checks the database with a 2 s cap, and is what the compose healthcheck calls.
+3. **`GET /health` didn't exist.** Both this document and the compose healthcheck depended on it, so the proxy in front of the API (Caddy then, cloudflared now) would never have started. It now exists, checks the database with a 2 s cap, and is what the compose healthcheck calls.
 
 **Corrected in this document to match the server, which was already reasonable:**
 
