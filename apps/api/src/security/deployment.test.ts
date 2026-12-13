@@ -37,3 +37,17 @@ describe('docker-compose', () => {
     expect(block('api')).toMatch(/CORS_ORIGINS: \$\{CORS_ORIGINS:-null,http:\/\/localhost:3000\}/);
   });
 });
+
+// the image never built on the Pi: apps/api/tsconfig.json extends a root file the Dockerfile didn't copy
+describe('Dockerfile', () => {
+  const dockerfile = readFileSync(new URL('../../Dockerfile', import.meta.url), 'utf8');
+  const copied = [...dockerfile.matchAll(/^COPY (.+)$/gm)].flatMap(m => m[1].trim().split(/\s+/).slice(0, -1));
+
+  it('copies every tsconfig the copied tsconfig.json extends', () => {
+    const tsconfig = readFileSync(new URL('../../tsconfig.json', import.meta.url), 'utf8');
+    const parent = tsconfig.match(/"extends":\s*"\.\.\/\.\.\/([^"]+)"/)?.[1];
+    expect(copied).toContain('apps/api/tsconfig.json');
+    expect(parent).toBeDefined();
+    expect(copied).toContain(parent);
+  });
+});

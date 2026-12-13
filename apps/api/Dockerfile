@@ -7,7 +7,8 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY package.json package-lock.json ./
+# tsconfig.base.json: apps/api/tsconfig.json extends it, and prisma.config.ts fails to load without it
+COPY package.json package-lock.json tsconfig.base.json ./
 COPY apps/api/package.json ./apps/api/
 COPY packages/shared/package.json ./packages/shared/
 
