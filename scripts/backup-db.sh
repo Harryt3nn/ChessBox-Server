@@ -3,6 +3,8 @@
 # Writes ~/chessbox-backups/chessbox-YYYYMMDD.sql.gz and keeps the last 7 days.
 # No password here: pg_dump runs inside the postgres container as its local user.
 set -euo pipefail
+# dumps hold every email and password hash: owner-only files (600) and folders (700)
+umask 077
 
 # cron starts in $HOME, and compose needs to find docker-compose.yml and the .env
 cd "$(dirname "$0")/.."

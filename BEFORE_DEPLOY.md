@@ -83,7 +83,7 @@ Work through `FRONTEND_CHANGES.md` in the client repo:
   ```
 - [ ] Run the script once by hand and check a `.sql.gz` appears
 - [ ] **Test a restore once** into a scratch database (commands in the README)
-- [ ] Copy `~/chessbox-backups` off the Pi now and then (another machine or cloud storage)
+- [ ] Copy `~/chessbox-backups` off the Pi now and then, to another machine you own
 
 ### Monitoring
 - [ ] An uptime monitor on `https://api.harrytennant.dev/health` (e.g. UptimeRobot, free), alerting by email

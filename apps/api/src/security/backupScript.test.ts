@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -82,5 +82,12 @@ describe.skipIf(!hasBash)('scripts/backup-db.sh', () => {
 
     expect(run().status).toBe(0);
     expect(readdirSync(backups).sort()).toEqual(['chessbox-20261206.sql.gz', `chessbox-${today()}.sql.gz`, 'notes.txt'].sort());
+  });
+
+  // the dump holds every email and password hash; Windows has no POSIX modes to check
+  it.skipIf(process.platform === 'win32')('writes the backup owner-only', () => {
+    expect(run().status).toBe(0);
+    const { mode } = statSync(join(backups, `chessbox-${today()}.sql.gz`));
+    expect(mode & 0o077).toBe(0);
   });
 });
